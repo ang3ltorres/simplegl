@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -159,10 +160,8 @@ Mesh3D Renderer3D::create_mesh(const MeshData& data) {
         data.indices.size() > maximum || data.vertices.size() > maximum / sizeof(Vertex3D)) {
         throw std::invalid_argument("mesh needs nonempty, addressable vertices and triangle indices");
     }
-    for (const auto& vertex : data.vertices) {
-        if (!detail::finite(vertex.position)) {
-            throw std::invalid_argument("mesh positions must be finite");
-        }
+    if (!std::ranges::all_of(data.vertices, detail::finite, &Vertex3D::position)) {
+        throw std::invalid_argument("mesh positions must be finite");
     }
     std::uint32_t max_index = 0;
     for (auto index : data.indices) {
@@ -171,21 +170,22 @@ Mesh3D Renderer3D::create_mesh(const MeshData& data) {
     }
     // Signed normalized bytes give the retro lighting path four extra bytes
     // per vertex. Positions and colors keep their existing 16-byte stride.
-    std::vector<std::array<std::int8_t, 4>> packed_normals;
+    using PackedNormal = std::array<std::int8_t, 4>;
+    std::unique_ptr<PackedNormal[]> packed_normals;
     if (!data.normals.empty()) {
         if (data.normals.size() != data.vertices.size()) {
             throw std::invalid_argument("lit meshes need one normal per vertex");
         }
-        packed_normals.reserve(data.normals.size());
+        packed_normals = std::make_unique_for_overwrite<PackedNormal[]>(data.normals.size());
         const auto pack = [](float v) { return static_cast<std::int8_t>(std::lround(v * 127.0f)); };
-        for (const Vec3 value : data.normals) {
+        std::ranges::transform(data.normals, packed_normals.get(), [&](Vec3 value) {
             const Vec3 n = detail::unit_normal(value);
             if (n == Vec3{}) throw std::invalid_argument("mesh normals must be finite and nonzero");
-            packed_normals.push_back({pack(n.x), pack(n.y), pack(n.z), 0});
-        }
+            return PackedNormal{pack(n.x), pack(n.y), pack(n.z), 0};
+        });
     }
     detail::RenderAccess::make_current(state_->device);
-    if (!packed_normals.empty()) state_->init_lit();
+    if (packed_normals) state_->init_lit();
     auto mesh = std::make_unique<detail::Mesh3DState>();
     mesh->device = state_->device;
     mesh->index_count = static_cast<GLsizei>(data.indices.size());
@@ -218,14 +218,14 @@ Mesh3D Renderer3D::create_mesh(const MeshData& data) {
     glEnableVertexAttribArray(1);
     glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(Vertex3D),
                           reinterpret_cast<const void*>(offsetof(Vertex3D, color)));
-    if (!packed_normals.empty()) {
-        const auto bytes = packed_normals.size() * sizeof(packed_normals.front());
+    if (packed_normals) {
+        const auto bytes = data.normals.size() * sizeof(PackedNormal);
         mesh->bytes += bytes;
         glGenBuffers(1, &mesh->normals);
         glBindBuffer(GL_ARRAY_BUFFER, mesh->normals);
-        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(bytes), packed_normals.data(), GL_STATIC_DRAW);
+        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(bytes), packed_normals.get(), GL_STATIC_DRAW);
         glEnableVertexAttribArray(2);
-        glVertexAttribPointer(2, 3, GL_BYTE, GL_TRUE, sizeof(packed_normals.front()), nullptr);
+        glVertexAttribPointer(2, 3, GL_BYTE, GL_TRUE, sizeof(PackedNormal), nullptr);
     }
     check_gl("uploading static 3D mesh");
     return Mesh3D(std::move(mesh));
@@ -235,7 +235,7 @@ void Renderer3D::prepare_draw(const Mesh3D& mesh, const Mat4& mvp, bool cull_bac
     if (!mesh.state_ || mesh.state_->device != state_->device) {
         throw std::invalid_argument("3D mesh is empty or belongs to another graphics context");
     }
-    if (!std::all_of(mvp.values.begin(), mvp.values.end(), [](float value) { return std::isfinite(value); })) {
+    if (!std::ranges::all_of(mvp.values, [](float value) { return std::isfinite(value); })) {
         throw std::invalid_argument("model/view/projection matrix must be finite");
     }
     const Size frame = detail::RenderAccess::prepare_3d(state_->device);

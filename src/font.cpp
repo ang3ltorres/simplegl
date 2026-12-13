@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -89,8 +90,7 @@ struct FontState {
 
     std::size_t glyph_index(char32_t character) const noexcept {
         if (character < ascii.size()) return ascii[static_cast<std::size_t>(character)];
-        const auto found = std::lower_bound(glyphs.begin(), glyphs.end(), character,
-            [](const Glyph& glyph, char32_t value) { return glyph.character < value; });
+        const auto found = std::ranges::lower_bound(glyphs, character, {}, &Glyph::character);
         if (found == glyphs.end() || found->character != character) return fallback;
         return static_cast<std::size_t>(found - glyphs.begin());
     }
@@ -98,8 +98,7 @@ struct FontState {
     float pair_advance(std::size_t left, std::size_t right) const noexcept {
         if (kerning.empty()) return 0;
         const auto key = static_cast<std::uint32_t>(left * glyphs.size() + right);
-        const auto found = std::lower_bound(kerning.begin(), kerning.end(), key,
-            [](const KerningPair& pair, std::uint32_t value) { return pair.key < value; });
+        const auto found = std::ranges::lower_bound(kerning, key, {}, &KerningPair::key);
         return found != kerning.end() && found->key == key ? found->advance : 0;
     }
 
@@ -185,13 +184,19 @@ Font::Font(Renderer& renderer, const char* path, const FontOptions& options) {
     }
     characters.push_back(U'?');
     characters.push_back(U' ');
-    std::sort(characters.begin(), characters.end());
-    characters.erase(std::unique(characters.begin(), characters.end()), characters.end());
+    std::ranges::sort(characters);
+    const auto duplicates = std::ranges::unique(characters);
+    characters.erase(duplicates.begin(), duplicates.end());
     if (characters.size() > 1024) throw std::invalid_argument("at most 1024 unique glyphs can be baked");
     result.glyphs.reserve(characters.size());
 
     const auto atlas_width = static_cast<std::size_t>(options.atlas_width);
-    std::vector<std::uint8_t> coverage(atlas_width * static_cast<std::size_t>(options.max_atlas_height), 0);
+    const auto atlas_capacity = atlas_width * static_cast<std::size_t>(options.max_atlas_height);
+    const auto coverage = std::make_unique_for_overwrite<std::uint8_t[]>(atlas_capacity);
+    const std::span atlas_pixels(coverage.get(), atlas_capacity);
+    // Clear only the rows that reach the GPU, including the transparent glyph borders.
+    std::size_t initialized_bytes = 2 * atlas_width;
+    std::ranges::fill(atlas_pixels.first(initialized_bytes), 0);
     int cursor_x = 1;
     int cursor_y = 1;
     int row_height = 0;
@@ -222,15 +227,21 @@ Font::Font(Renderer& renderer, const char* path, const FontOptions& options) {
                 cursor_y += row_height + 2;
                 row_height = 0;
             }
-            if (cursor_y + height + 1 > options.max_atlas_height) {
+            const int required_height = cursor_y + height + 1;
+            if (required_height > options.max_atlas_height) {
                 throw std::runtime_error("font atlas is full; increase its limits or reduce the glyph set/size");
+            }
+            const auto required_bytes = atlas_width * static_cast<std::size_t>(required_height);
+            if (required_bytes > initialized_bytes) {
+                std::ranges::fill(atlas_pixels.subspan(initialized_bytes, required_bytes - initialized_bytes), 0);
+                initialized_bytes = required_bytes;
             }
             glyph.source = {static_cast<float>(cursor_x), static_cast<float>(cursor_y),
                              static_cast<float>(width), static_cast<float>(height)};
             const auto stride = static_cast<std::ptrdiff_t>(bitmap.pitch);
             for (int row = 0; row < height; ++row) {
                 const auto* source = bitmap.buffer + (stride >= 0 ? row * stride : (height - 1 - row) * -stride);
-                auto* destination = coverage.data() + static_cast<std::size_t>(cursor_y + row) * atlas_width +
+                auto* destination = coverage.get() + static_cast<std::size_t>(cursor_y + row) * atlas_width +
                                      static_cast<std::size_t>(cursor_x);
                 std::copy_n(source, width, destination);
             }
@@ -240,8 +251,7 @@ Font::Font(Renderer& renderer, const char* path, const FontOptions& options) {
         result.glyphs.push_back(glyph);
     }
 
-    const auto fallback = std::find_if(result.glyphs.begin(), result.glyphs.end(),
-        [](const Glyph& glyph) { return glyph.character == U'?'; });
+    const auto fallback = std::ranges::find(result.glyphs, U'?', &Glyph::character);
     result.fallback = static_cast<std::size_t>(fallback - result.glyphs.begin());
     result.ascii.fill(static_cast<std::uint16_t>(result.fallback));
     for (std::size_t index = 0; index < result.glyphs.size(); ++index) {
@@ -263,9 +273,9 @@ Font::Font(Renderer& renderer, const char* path, const FontOptions& options) {
             }
         }
     }
-    const int used_height = std::max(1, cursor_y + row_height + 1);
+    const auto used_height = static_cast<int>(initialized_bytes / atlas_width);
     result.atlas = renderer.create_mask_texture({options.atlas_width, used_height},
-        std::span<const std::uint8_t>(coverage).first(atlas_width * static_cast<std::size_t>(used_height)));
+        atlas_pixels.first(initialized_bytes));
     // ft and coverage are released here; only the GPU atlas and layout data remain.
 }
 

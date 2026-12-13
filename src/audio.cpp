@@ -182,7 +182,7 @@ Sound AudioEngine::create_sound(std::span<const float> samples, std::uint32_t so
                                 std::uint32_t source_rate) {
     validate_format(source_channels, source_rate);
     if (samples.empty() || samples.size() % source_channels != 0 ||
-        !std::all_of(samples.begin(), samples.end(), [](float sample) {
+        !std::ranges::all_of(samples, [](float sample) {
             return std::isfinite(sample) && sample >= -1 && sample <= 1;
         })) {
         throw std::invalid_argument("PCM data must contain complete frames with finite samples in [-1, 1]");

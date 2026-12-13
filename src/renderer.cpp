@@ -883,8 +883,9 @@ void read_image(Size size, std::span<Color> destination, bool premultiplied) {
     const auto height = static_cast<std::size_t>(size.height);
     // Convert GL's origin in place; no temporary image allocation.
     for (std::size_t row = 0; row < height / 2; ++row) {
-        std::swap_ranges(destination.data() + row * width, destination.data() + (row + 1) * width,
-                         destination.data() + (height - row - 1) * width);
+        const auto top = destination.subspan(row * width, width);
+        const auto bottom = destination.subspan((height - row - 1) * width, width);
+        std::ranges::swap_ranges(top, bottom);
     }
     if (premultiplied) {
         for (Color& pixel : destination) {
