@@ -1,0 +1,4 @@
+/build*/
+/install/
+*.ppm
+compile_commands.json

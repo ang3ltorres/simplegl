@@ -1,0 +1,262 @@
+#include <simplegl/mesh3d.hpp>
+
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <limits>
+#include <numbers>
+#include <stdexcept>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+namespace {
+using namespace simplegl;
+constexpr Color red{255, 0, 0, 255};
+constexpr Color blue{0, 0, 255, 255};
+constexpr Color yellow{255, 255, 0, 255};
+
+void expect(bool condition, const char* message) {
+    if (!condition) throw std::runtime_error(message);
+}
+template<class Exception, class Function>
+void expect_throw(Function&& operation, const char* message) {
+    try { std::forward<Function>(operation)(); }
+    catch (const Exception&) { return; }
+    throw std::runtime_error(message);
+}
+bool near(float a, float b) { return std::abs(a - b) < 1e-4f; }
+
+std::array<float, 4> transform(const Mat4& matrix, std::array<float, 4> point) {
+    std::array<float, 4> result{};
+    for (std::size_t row = 0; row < 4; ++row) {
+        for (std::size_t column = 0; column < 4; ++column) result[row] += matrix.values[column * 4 + row] * point[column];
+    }
+    return result;
+}
+
+void math_and_loader() {
+    const auto translated = transform(translation({2, 3, 4}) * scaling({2, 2, 2}), {1, 1, 1, 1});
+    expect(near(translated[0], 4) && near(translated[1], 5) && near(translated[2], 6), "column-major matrix composition");
+    const auto rotated = transform(rotation_y(std::numbers::pi_v<float> / 2), {1, 0, 0, 1});
+    expect(near(rotated[0], 0) && near(rotated[2], -1), "right-handed Y rotation");
+    const auto view = transform(look_at({0, 0, 5}, {0, 0, 0}), {0, 0, 0, 1});
+    expect(near(view[2], -5), "look-at camera translation");
+    const auto projection = perspective(1.0f, 1.5f, 0.1f, 100);
+    const auto front = transform(projection, {0, 0, -0.1f, 1});
+    const auto back = transform(projection, {0, 0, -100, 1});
+    expect(near(front[2] / front[3], -1) && near(back[2] / back[3], 1), "GLES near/far clipping depth");
+    expect_throw<std::invalid_argument>([] { (void)perspective(0, 1, 1, 10); }, "zero FOV validation");
+    expect_throw<std::invalid_argument>([] { (void)look_at({}, {}); }, "degenerate camera validation");
+    const auto cube = load_gltf(SIMPLEGL_SCENE_ASSETS "/cube.glb");
+    expect(cube.indices.size() == 36 && cube.vertices.size() == 24, "GLB indexed triangles");
+    expect(cube.bounds.min == Vec3{-0.5f, -0.5f, -0.5f} && cube.bounds.max == Vec3{0.5f, 0.5f, 0.5f},
+           "GLB mesh bounds");
+    expect(cube.vertices.front().color != cube.vertices.back().color, "GLB normalized vertex colors");
+    const auto lit_cube = load_gltf(SIMPLEGL_SCENE_ASSETS "/cube.glb", {.load_normals = true});
+    expect(cube.normals.empty() && lit_cube.vertices.size() == 36 && lit_cube.normals.size() == 36,
+           "normal import is optional and splits corners for flat faces");
+    const auto a = lit_cube.vertices[0].position;
+    const auto b = lit_cube.vertices[1].position;
+    const auto c = lit_cube.vertices[2].position;
+    expect(dot(lit_cube.normals[0], cross(b - a, c - a)) > 0 &&
+           lit_cube.normals[0] == lit_cube.normals[1] && lit_cube.normals[1] == lit_cube.normals[2],
+           "generated flat normals follow triangle winding");
+    const auto strip = load_gltf(SIMPLEGL_GLTF_FIXTURES "/gltf/strip.gltf");
+    expect(strip.vertices.size() == 4 && strip.indices == std::vector<std::uint32_t>{0, 2, 1, 2, 3, 1},
+           "external buffer, nonindexed triangle strip and mirrored winding");
+    expect(strip.bounds.min == Vec3{2, 2, 0} && strip.bounds.max == Vec3{4, 3, 0},
+           "default scene and nested node transforms");
+    expect(strip.vertices.front().color == Color{128, 128, 0, 255}, "vertex and material colors multiply");
+    expect_throw<std::runtime_error>([] { (void)load_gltf(SIMPLEGL_GLTF_FIXTURES "/gltf/broken.gltf"); }, "malformed glTF");
+    expect_throw<std::runtime_error>([] { (void)load_gltf(SIMPLEGL_GLTF_FIXTURES "/missing.glb"); }, "missing GLB");
+    expect_throw<std::invalid_argument>([] { (void)load_gltf(nullptr); }, "null glTF path");
+    std::puts("PASS 3D math, GLB, glTF external buffers, scene transforms, winding, colors, and input errors");
+}
+
+MeshData triangle(float depth, Color color) {
+    return {{{{-0.9f, -0.9f, depth}, color}, {{0.9f, -0.9f, depth}, color}, {{0, 0.9f, depth}, color}},
+            {0, 1, 2}, {}};
+}
+WindowOptions options() {
+    return {.title = "simplegl 3D tests", .size = {64, 64}, .vsync = false, .hidden = true, .depth_buffer = true};
+}
+Color pixel(const std::vector<Color>& image, int x, int y) { return image[static_cast<std::size_t>(y * 64 + x)]; }
+void color_is(Color actual, Color expected, const char* message) {
+    expect(std::abs(static_cast<int>(actual.r) - expected.r) <= 1 &&
+           std::abs(static_cast<int>(actual.g) - expected.g) <= 1 &&
+           std::abs(static_cast<int>(actual.b) - expected.b) <= 1, message);
+}
+
+void phong_gouraud() {
+    Renderer renderer(options());
+    Renderer3D scene(renderer);
+    auto data = triangle(0, {});
+    data.normals = {{1, 0, 0}, {1, 0, 0}, {0, 0, 1}};
+    const auto gradient = scene.create_mesh(data);
+    expect(gradient.gpu_bytes() == 66, "normal upload adds four bytes per vertex");
+
+    std::vector<Color> pixels(64 * 64);
+    PhongLighting light{.toward_light = {0, 0, 1}, .ambient = 0.1f, .diffuse = 0.8f, .specular = 0};
+    renderer.begin();
+    scene.draw_lit(gradient, {}, {}, {0, 0, 100}, light);
+    renderer.read_pixels(pixels);
+    const auto middle = pixel(pixels, 32, 32);
+    expect(middle.r >= 124 && middle.r <= 128 && middle.r == middle.g && middle.g == middle.b,
+           "Gouraud interpolates lit vertex colors instead of normals");
+    renderer.end();
+
+    data = triangle(0, {0, 0, 0, 255});
+    data.normals.assign(3, Vec3{0, 0, 1});
+    const auto smooth = scene.create_mesh(data);
+    light.ambient = light.diffuse = 0;
+    light.specular = 0.6f;
+    renderer.begin();
+    scene.draw_lit(smooth, {}, {}, {0, 0, 100}, light);
+    renderer.read_pixels(pixels);
+    color_is(pixel(pixels, 32, 32), {153, 153, 153, 255}, "specular highlight is independent of albedo");
+    renderer.end();
+
+    data = triangle(0, {});
+    data.normals.assign(3, Vec3{1, 0, 1});
+    const auto tilted = scene.create_mesh(data);
+    light.diffuse = 1;
+    light.specular = 0;
+    renderer.begin();
+    scene.draw_lit(tilted, scaling({-0.5f, 1, 2}), {}, {0, 0, 100}, light, {}, true);
+    renderer.read_pixels(pixels);
+    color_is(pixel(pixels, 32, 32), {62, 62, 62, 255},
+             "lit normals use inverse transpose under mirrored nonuniform scale");
+    renderer.end();
+    std::puts("PASS Gouraud interpolation, Phong specular, packed normals, and transformed normals");
+}
+
+void depth_and_pipeline() {
+    Renderer renderer(options());
+    Renderer3D scene(renderer);
+    auto front = scene.create_mesh(triangle(-0.5f, red));
+    auto back = scene.create_mesh(triangle(0.5f, blue));
+    expect(front.triangle_count() == 1 && front.gpu_bytes() == 54, "compact vertex and uint16 index storage");
+    std::vector<Color> image(64 * 64);
+    renderer.begin();
+    scene.draw(front, {});
+    scene.draw(back, {}); // A later far triangle must not overwrite the near triangle.
+    renderer.read_pixels(image);
+    color_is(pixel(image, 32, 32), red, "depth occlusion beats submission order");
+    expect(renderer.stats().triangles == 2 && renderer.stats().draw_calls == 2, "3D frame statistics");
+    renderer.end();
+
+    renderer.begin();
+    scene.draw(back, {});
+    renderer.read_pixels(image);
+    color_is(pixel(image, 32, 32), blue, "depth is cleared each frame");
+    renderer.end();
+
+    renderer.begin();
+    scene.draw(back, {});
+    renderer.fill_rect({0, 0, 8, 8}, yellow);
+    scene.draw(front, {}, {128, 255, 255, 255}); // 3D -> 2D -> 3D must restore the mesh pipeline.
+    renderer.fill_rect({28, 28, 8, 8}, {}); // And the overlay must bypass 3D depth.
+    renderer.read_pixels(image);
+    color_is(pixel(image, 2, 2), yellow, "pending 2D draw is submitted before next mesh");
+    color_is(pixel(image, 32, 32), {}, "2D overlay ignores mesh depth");
+    color_is(pixel(image, 32, 45), {128, 0, 0, 255}, "3D tint and pipeline reactivation");
+    renderer.end();
+
+    renderer.set_clip(PixelRect{0, 0, 4, 4});
+    renderer.begin();
+    scene.draw(front, {});
+    renderer.fill_rect({0, 0, 64, 64}, yellow);
+    renderer.read_pixels(image);
+    color_is(pixel(image, 32, 32), red, "2D clip does not clip full-frame 3D draws");
+    color_is(pixel(image, 1, 1), yellow, "2D clip restored after 3D");
+    renderer.end();
+    renderer.set_clip(std::nullopt);
+
+    auto reversed = triangle(-0.5f, red);
+    reversed.indices = {0, 2, 1};
+    auto back_face = scene.create_mesh(reversed);
+    renderer.begin();
+    scene.draw(back_face, {}, {}, true);
+    renderer.read_pixels(image);
+    color_is(pixel(image, 32, 32), {0, 0, 0, 255}, "back-face culling");
+    scene.draw(back_face, {});
+    renderer.read_pixels(image);
+    color_is(pixel(image, 32, 32), red, "optional two-sided rendering");
+    renderer.end();
+    expect_throw<std::logic_error>([&] { scene.draw(front, {}); }, "mesh draw requires an active frame");
+
+    MeshData wide;
+    wide.vertices.resize(65537);
+    wide.indices = {0, 1, 65536};
+    auto large_indices = scene.create_mesh(wide);
+    expect(large_indices.gpu_bytes() == wide.vertices.size() * 16 + 12, "uint32 indices when needed");
+    auto invalid = triangle(0, red);
+    invalid.indices[0] = 99;
+    expect_throw<std::invalid_argument>([&] { (void)scene.create_mesh(invalid); }, "mesh index validation");
+    invalid = triangle(0, red);
+    invalid.vertices[0].position.x = std::numeric_limits<float>::quiet_NaN();
+    expect_throw<std::invalid_argument>([&] { (void)scene.create_mesh(invalid); }, "nonfinite position validation");
+    expect_throw<std::invalid_argument>([&] { (void)scene.create_mesh({}); }, "empty mesh validation");
+    auto moved = std::move(front);
+    expect(moved && !front && front.gpu_bytes() == 0, "move-only GPU mesh ownership");
+    {
+        Renderer other(options());
+        Renderer3D other_scene(other);
+        other.begin();
+        expect_throw<std::invalid_argument>([&] { other_scene.draw(moved, {}); }, "foreign-context mesh");
+        other.end();
+    }
+    Mesh3D survivor;
+    {
+        Renderer temporary(options());
+        Renderer3D temporary_scene(temporary);
+        survivor = temporary_scene.create_mesh(triangle(0, red));
+    }
+    survivor = {}; // Context stays alive until the mesh's GPU buffers are freed.
+    {
+        Renderer flat({.size = {32, 32}, .vsync = false, .hidden = true});
+        Renderer3D offscreen_scene(flat);
+        const auto near_mesh = offscreen_scene.create_mesh(triangle(-0.5f, red));
+        const auto far_mesh = offscreen_scene.create_mesh(triangle(0.5f, blue));
+        auto target = flat.create_render_texture({32, 16}, {.depth_buffer = true});
+        auto no_depth = flat.create_render_texture({32, 16});
+        std::vector<Color> offscreen_pixels(32 * 16);
+        flat.begin();
+        expect_throw<std::logic_error>([&] { offscreen_scene.draw(near_mesh, {}); }, "window depth-buffer opt-in required");
+        flat.set_target(target);
+        flat.clear();
+        offscreen_scene.draw(near_mesh, {});
+        offscreen_scene.draw(far_mesh, {});
+        flat.fill_rect({0, 0, 4, 4}, yellow);
+        flat.read_pixels(offscreen_pixels);
+        color_is(offscreen_pixels[8 * 32 + 16], red, "offscreen depth and non-square viewport");
+        color_is(offscreen_pixels[1 * 32 + 1], yellow, "offscreen 2D overlay after mesh");
+        flat.set_target(no_depth);
+        expect_throw<std::logic_error>([&] { offscreen_scene.draw(near_mesh, {}); }, "render texture depth-buffer opt-in required");
+        flat.set_target(target);
+        flat.clear();
+        offscreen_scene.draw(far_mesh, {});
+        flat.read_pixels(offscreen_pixels);
+        color_is(offscreen_pixels[8 * 32 + 16], blue, "offscreen clear resets depth");
+        flat.reset_target();
+        flat.draw(target.texture(), {0, 0, 32, 16});
+        flat.end();
+        expect(target.has_depth(), "offscreen depth attachment present");
+    }
+    std::puts("PASS 3D depth, clipping, 2D interop, culling, GPU storage, moves, and context lifetimes");
+}
+}
+
+int main() {
+    static_assert(!std::is_copy_constructible_v<Mesh3D>);
+    static_assert(std::is_nothrow_move_constructible_v<Mesh3D>);
+    try {
+        math_and_loader();
+        phong_gouraud();
+        depth_and_pipeline();
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "FAIL: %s\n", error.what());
+        return 1;
+    }
+}

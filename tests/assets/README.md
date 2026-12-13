@@ -1,0 +1,32 @@
+# Test assets
+
+`COMIC.TTF` is the user-supplied Comic Sans MS font used by Pong and the text
+integration tests. CMake copies it beside the Pong executable. The font is not
+part of simplegl's MIT-licensed code or the library installation.
+
+`gltf/` contains original fixtures for an external geometry buffer, node transforms,
+normalized vertex colors and malformed input. The 3D tests also use the original
+GLB meshes in `examples/assets/scene3d`. The supplied `sarge.glb` is a viewer
+test asset and is outside the library installation.
+
+## Audio fixtures
+
+`tone.wav` and `tone.ogg` are locally generated 100 ms mono 440 Hz sine waves,
+48 kHz sample rate. They contain no downloaded recordings and may be used under
+the project's MIT license. `invalid.ogg` is deliberately malformed input.
+
+Regeneration requires FFmpeg as a developer tool, not a build/runtime dependency:
+
+```sh
+ffmpeg -f lavfi -i sine=frequency=440:sample_rate=48000:duration=0.1 \
+    -ac 1 -c:a pcm_s16le tests/assets/tone.wav
+ffmpeg -i tests/assets/tone.wav -c:a libvorbis -q:a 3 tests/assets/tone.ogg
+```
+# Image fixtures
+
+`images/checker.png`, `.bmp` and `.tga` are original 2x2 test images authored
+locally: top row red/green, bottom row blue/white. PNG and TGA preserve white's
+alpha of 128; the 24-bit BMP is opaque. `red.jpg` is an original uniform-red 8x8
+JPEG generated from `red.ppm` using FFmpeg. The PPM is source data, not a supported
+decoder format. `invalid.png` and `truncated.png` exercise error handling.
+

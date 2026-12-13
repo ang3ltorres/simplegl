@@ -1,0 +1,712 @@
+# simplegl
+
+A small C++20 2D rendering library for **Linux**, built with **GCC/G++**,
+**SDL3**, **EGL**, and **OpenGL ES 3.0**. The renderer uses only ES 3.0 features
+and GLSL ES `#version 300 es`, even when a driver provides a newer context.
+
+The current API covers textured sprites, atlas regions, solid rectangles,
+rotation, tinting, UV flips, an axis-aligned camera, scissor clipping,
+alpha/opaque/additive blending, offscreen render textures, and a lightweight
+`Sprite` class. PNG/JPEG/BMP/TGA files can be loaded directly. SDL events remain available directly.
+
+The optional `simplegl::audio` target provides WAV and Ogg Vorbis playback through
+miniaudio, with decoded effects, streaming music, mixing, looping, and volume controls.
+The optional `simplegl::text` target renders TrueType fonts with FreeType and
+single-channel glyph atlases.
+The optional `simplegl::three_d` target adds colored triangle meshes, Phong
+lighting with Gouraud shading, depth testing, camera matrices, and glTF 2.0
+loading with fastgltf.
+
+Textures also accept decoded RGBA8 buffers, so applications can supply other
+image formats through their own
+decoders. CMake retrieves missing
+third-party source dependencies and compiles them as part of the normal build.
+
+## Build and run
+
+Requirements: GCC with C++20 support (GCC 12 or newer recommended), CMake 3.24+,
+Ninja, pkg-config, and your OS's window-system/EGL/GLES development files.
+On distributions providing these packages:
+
+```sh
+sudo apt install g++ cmake ninja-build pkg-config libegl-dev libgles-dev libx11-dev libxext-dev
+```
+
+SDL3, miniaudio, and FreeType do not require manual downloads or installation. An installed
+compatible SDL3 is reused automatically. Otherwise CMake fetches and builds SDL3.
+For native Wayland builds, also provide the distribution's Wayland development
+packages, including its scanner/protocols and xkbcommon.
+
+```sh
+cmake -S . -B build/release -G Ninja \
+    -DCMAKE_C_COMPILER=gcc \
+    -DCMAKE_CXX_COMPILER=g++ \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DSIMPLEGL_OPTIMIZE_SIZE=ON \
+    -DSIMPLEGL_ENABLE_IPO=ON
+cmake --build build/release --parallel
+./build/release/simplegl_demo
+```
+
+The demo needs no external assets. Escape closes it. For a short smoke run:
+
+```sh
+./build/release/simplegl_demo --hidden --frames 3
+```
+
+### Dependency retrieval and reuse
+
+All third-party source retrieval happens through CMake `FetchContent`, with
+immutable commit URLs, SHA-256 checks, and TLS verification:
+
+| Dependency | Version | Behavior |
+| --- | --- | --- |
+| SDL3 | 3.4.2 source fallback; compatible installed 3.2+ accepted | Reuse the requested installed static/shared target, otherwise fetch and compile |
+| miniaudio | 0.11.26 | Fetch when audio is enabled, compile its implementation once into `simplegl_audio` |
+| stb_vorbis | Bundled with pinned miniaudio | Compiled into the same audio implementation; no separate codec download |
+| FreeType | 2.14.3 | Fetch when text is enabled; compile only the TrueType/SFNT/grayscale subset into `simplegl_text` |
+| stb_image | 2.34, commit `6b5799bae8a1fe3792691ef4b72ae26434c3e799` | Fetch through CMake; compile PNG/JPEG/BMP/TGA decoding into a separate core archive object, linked only if file loading is used |
+| fastgltf | 1.0.2 | CMake fetches and builds the static glTF parser with its pinned simdjson and simdutf dependencies when 3D is enabled |
+
+Sources stay under `build/release/_deps`. Subsequent configure/build steps reuse
+the downloaded sources and unchanged object files; they do not download or rebuild
+everything. Deleting the build directory also deletes that build's dependency cache.
+The compiler, system graphics drivers, and Linux development SDK remain OS prerequisites.
+
+Use `-DSIMPLEGL_USE_SYSTEM_SDL=OFF` to require CMake's pinned SDL source build,
+and `-DSIMPLEGL_STATIC_SDL=ON` to select static SDL. If the requested installed
+variant is missing, CMake builds that variant. SDL's own tests/examples are disabled.
+Fetched SDL's headers, library, package config, and license are included on install.
+The installed simplegl package also retains the SDL source fallback for consumers.
+
+For a core-only build, set `-DSIMPLEGL_BUILD_AUDIO=OFF -DSIMPLEGL_BUILD_TEXT=OFF
+-DSIMPLEGL_BUILD_3D=OFF`; miniaudio, FreeType, and fastgltf are then neither
+downloaded nor compiled. The Pong target
+requires text and is omitted when text support is disabled. CMake's standard
+`FETCHCONTENT_SOURCE_DIR_SIMPLEGL_SDL3` and
+`FETCHCONTENT_SOURCE_DIR_SIMPLEGL_MINIAUDIO` / `FETCHCONTENT_SOURCE_DIR_SIMPLEGL_FREETYPE` /
+`FETCHCONTENT_SOURCE_DIR_SIMPLEGL_FASTGLTF`
+and `FETCHCONTENT_SOURCE_DIR_SIMPLEGL_STB` overrides can point to existing
+source checkouts for offline use. Network access is needed only when required
+source archives are not already available in the build cache or supplied locally.
+
+### Pong example
+
+Build and run the separate game target (with examples and text enabled):
+
+```sh
+cmake --build build/release --target simplegl_pong
+./build/release/simplegl_pong
+```
+
+Play against the CPU using **W/S** or **Up/Down**. **Space** serves or pauses,
+**R** resets the match, **Tab** switches between CPU and two-player mode, and
+**Escape** quits. In two-player mode, the left paddle uses W/S and the right
+paddle uses Up/Down. First to seven wins; Space starts another match. Losing
+window focus pauses play.
+
+When audio is enabled, Pong preloads short procedural paddle, wall, and point
+effects using `simplegl::audio`. No files are loaded during collisions. Use
+`--mute` to disable sound; hidden/finite smoke runs are automatically silent.
+The game continues without audio if no playback device is available.
+
+The game uses a 120 Hz fixed physics timestep, a speed-limited AI, and the supplied
+**Comic Sans MS** font from `tests/assets/COMIC.TTF`. CMake copies this file into
+`assets/COMIC.TTF` beside the executable. The game resolves it from the executable
+directory, so it works from other working directories. `--font FILE.ttf` selects
+another TrueType font; `SIMPLEGL_PONG_FONT` changes the file copied by CMake.
+
+Pong pre-bakes only its required characters at four sizes, groups text by atlas,
+and uses five draw calls per normal frame: one opaque geometry batch and four
+alpha-blended text batches. Its staging buffer holds 1024 instances (44 KiB).
+For a deterministic rendering smoke run or a single-frame BMP capture:
+
+```sh
+./build/release/simplegl_pong --hidden --frames 600
+./build/release/simplegl_pong --hidden --screenshot build/pong.bmp
+ctest --test-dir build/release -R simplegl.pong --output-on-failure
+```
+
+### 3D scene
+
+```sh
+cmake --build build/release --target simplegl_scene3d
+./build/release/simplegl_scene3d
+```
+
+Color Garden loads its checkerboard, cube, and pyramid from local GLB files.
+Phong lighting gives the colored meshes glossy highlights. Gouraud shading
+interpolates the lighting across each triangle for a retro plastic look.
+One cube buffer is reused for the boxes and pillars. Pass `--unlit` to display
+the original flat colors.
+The Comic Sans overlay shows the controls over the depth-tested scene. Building
+the 3D demo requires FreeType even with `SIMPLEGL_BUILD_TEXT=OFF`.
+
+**Arrow keys** orbit the camera, **mouse wheel** zooms, **Space** pauses object
+animation, **R** resets the view, and **Escape** quits. To view your own glTF model or run
+a deterministic smoke test/capture:
+
+```sh
+./build/release/simplegl_scene3d --gltf /path/to/model.glb
+./build/release/simplegl_scene3d --gltf tests/assets/sarge.glb
+./build/release/simplegl_scene3d --hidden --frames 120
+./build/release/simplegl_scene3d --hidden --screenshot build/scene3d.bmp
+```
+
+The custom model is centered, scaled to fit, and placed on the floor. Keep any external glTF geometry buffers at the paths referenced by the file.
+With examples and tests enabled, `simplegl.sarge` runs the viewer for 30 frames
+with the supplied model.
+CMake copies bundled scene assets next to the executable, so its working directory
+does not matter. Set `SIMPLEGL_BUILD_3D=OFF` to omit the renderer, parser, and scene.
+
+## Use in your application
+
+With this directory included as a subproject:
+
+```cmake
+set(SIMPLEGL_BUILD_EXAMPLES OFF CACHE BOOL "")
+set(SIMPLEGL_BUILD_TESTS OFF CACHE BOOL "")
+add_subdirectory(path/to/simplegl)
+target_link_libraries(my_game PRIVATE simplegl::simplegl)
+```
+
+Or install and consume the CMake package:
+
+```sh
+cmake --install build/release --prefix "$PWD/install"
+```
+
+```cmake
+find_package(simplegl 0.1 CONFIG REQUIRED)
+target_link_libraries(my_game PRIVATE simplegl::simplegl)
+```
+
+Pass `-DCMAKE_PREFIX_PATH=/path/to/simplegl/install` to your game's configure step.
+The exported target supplies C++20 and its link dependencies.
+
+Link `simplegl::audio` for audio, `simplegl::text` for fonts, and `simplegl::three_d`
+for 3D/glTF. Core-only executables do not pull their implementations into the binary.
+
+```cpp
+#include <simplegl/simplegl.hpp>
+
+int main() {
+    simplegl::Renderer renderer({.title = "My game", .size = {800, 600}});
+    bool running = true;
+    while (running) {
+        SDL_Event event;
+        while (renderer.poll_event(event)) {
+            if (event.type == SDL_EVENT_QUIT ||
+                event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
+                running = false;
+            }
+        }
+        if (!running) break;
+
+        renderer.begin({15, 20, 30, 255});
+        renderer.fill_rect({100, 100, 64, 64}, {70, 180, 230, 255});
+        renderer.end();
+    }
+}
+```
+
+For textures, pass a contiguous `std::span<const simplegl::Color>` containing
+exactly `width * height` RGBA8 pixels in top-to-bottom order:
+
+```cpp
+auto texture = renderer.create_texture({width, height}, pixels);
+
+renderer.begin();
+renderer.draw(texture, {20, 20, 64, 64});
+renderer.draw_region(texture, {0, 0, 16, 16}, {100, 20, 64, 64},
+                     {.rotation = 0.3f, .origin = {0.5f, 0.5f}});
+renderer.end();
+```
+
+Texture filtering defaults to nearest. Linear filtering is available. Atlas
+regions should have extruded edge pixels/padding if using linear filtering,
+because filtering can sample neighboring atlas texels. Textures use
+clamp-to-edge addressing and have no mipmaps.
+
+## glTF meshes and 3D rendering
+
+```cmake
+target_link_libraries(my_game PRIVATE simplegl::three_d)
+```
+
+```cpp
+#include <simplegl/mesh3d.hpp>
+
+simplegl::Renderer renderer({.depth_buffer = true});
+simplegl::Renderer3D scene(renderer);
+auto mesh = scene.create_mesh(simplegl::load_gltf("assets/model.glb"));
+
+renderer.begin();
+const auto size = renderer.framebuffer_size();
+const auto camera = simplegl::perspective(0.85f,
+    static_cast<float>(size.width) / static_cast<float>(size.height), 0.1f, 80.0f) *
+    simplegl::look_at({4, 3, 6}, {0, 0, 0});
+scene.draw(mesh, camera * simplegl::rotation_y(0.4f));
+renderer.end();
+```
+
+3D depth storage is opt-in through `WindowOptions::depth_buffer` or
+`RenderTextureOptions::depth_buffer`. Ordinary 2D windows and render textures
+remain depth-free. `Renderer3D` can be constructed on a depth-free window for
+offscreen use; each mesh draw checks the active target for depth storage. With
+depth enabled, `begin` and `clear` clear both color and depth. Mesh draws use the
+full active target and their supplied transform;
+the 2D view/scissor applies only to 2D draws. Buffered 2D commands are flushed
+before a mesh, and the core restores the 2D pipeline when drawing sprites/text
+after a mesh. Call order is preserved; 2D overlays bypass depth testing.
+
+`load_gltf` loads the default glTF 2.0 scene, or the first scene when the file
+does not designate a default. It accepts `.gltf` and `.glb` with embedded geometry
+or local external buffers. The importer preserves indexed triangles and
+converts triangle strips and fans to triangle lists. It bakes node transforms
+and the default pose of skins with up to four joint influences per vertex.
+The result is one static mesh with bounds. Material base-color factors multiply
+`COLOR_0` when present and are stored as opaque RGB bytes.
+Animation, morph targets, texture maps, and transparency are outside
+this renderer's scope. Lines and points are skipped.
+
+GPU positions and colors occupy 16 bytes per vertex. Lit meshes store four
+additional bytes per vertex for packed normals.
+Indices use 16 bits when possible and 32 bits otherwise. `create_mesh` uploads
+immutable buffers once and retains no CPU vertex/index copy; callers may release
+`MeshData` after upload. `Mesh3D::gpu_bytes()` reports logical vertex/index bytes,
+excluding driver metadata and depth/window buffers. Reuse a mesh with different
+transforms/tints instead of uploading duplicate geometry.
+
+`Mat4` is column-major, uses column vectors, and represents a right-handed world
+with Y up. Angles are radians; GLES clip depth is `[-1, 1]`. Matrix helpers validate
+frustums/cameras and use no heap allocation. Back-face culling is optional and
+assumes counterclockwise winding. Transparency, instancing, frustum culling, and
+mesh updates are outside this path.
+
+For lit drawing, opt in to normals when loading glTF or supply one normal per
+vertex in a procedural `MeshData`. The importer transforms authored normals
+alongside geometry, including the default skin pose, and generates flat face
+normals for primitives without them. The renderer uploads packed normals once.
+It computes ambient, diffuse, and specular light in the vertex shader and
+interpolates the resulting RGB across faces. `PhongLighting` exposes one
+directional light, strengths in `[0, 1]`, and a positive shininess exponent.
+The light direction and eye position are in world space.
+
+```cpp
+auto lit_mesh = scene.create_mesh(
+    simplegl::load_gltf("assets/model.glb", {.load_normals = true}));
+const simplegl::Vec3 eye{4, 3, 6};
+const auto view_projection = simplegl::perspective(0.85f, 1.5f, 0.1f, 80.0f)
+    * simplegl::look_at(eye, {0, 0, 0});
+renderer.begin();
+scene.draw_lit(lit_mesh, simplegl::rotation_y(0.4f), view_projection, eye);
+renderer.end();
+```
+
+`Mesh3D` is move-only and retains its graphics context. It can outlive the window
+wrapper; all GPU creation, drawing, and destruction use the main thread. Meshes
+cannot be used with a different context. Scene rendering uses an existing
+`Renderer::begin/end` frame. `FrameStats::draw_calls` includes meshes and sprites,
+`triangles` counts submitted mesh triangles, and `rendered`/`uploaded_bytes` remain
+the 2D quad/stream counters. Static mesh uploads happen outside normal rendering.
+
+```sh
+ctest --test-dir build/release -R simplegl.mesh3d --output-on-failure
+```
+
+## TrueType fonts
+
+Include `<simplegl/font.hpp>` and link `simplegl::text`. This target includes the
+core renderer automatically, and its static archive contains the FreeType subset;
+installed consumers do not need to install or retrieve FreeType separately.
+
+```cmake
+target_link_libraries(my_game PRIVATE simplegl::text)
+```
+
+```cpp
+simplegl::Font font(renderer, "assets/COMIC.TTF", {.pixel_size = 28});
+const auto metrics = font.measure("Hello world");
+
+renderer.begin();
+renderer.set_blend(simplegl::Blend::alpha);
+font.draw(renderer, "Hello world", {24, 24}, {230, 240, 255, 255});
+renderer.end();
+```
+
+Fonts bake once at a fixed size. Measurement/drawing use cached glyphs, metrics,
+and nonzero legacy kerning pairs, with no FreeType calls, C++ heap allocations,
+or glyph uploads during drawing. FreeType's library/face and the CPU raster buffer
+are released at the end of construction. Each visible glyph uses one ordinary
+44-byte sprite instance. Adjacent glyphs from the same atlas share a batch.
+
+Atlases use GLES 3.0 `R8` storage: **one GPU byte per texel**, with texture swizzles
+mapping coverage to alpha. This saves 75% of texel storage compared with RGBA8.
+Transparent padding prevents filtering adjacent glyphs. The atlas keeps only
+used rows, within the configured width/height limit. The core renderer also exposes
+`create_mask_texture` and `Texture::update_mask` for other coverage-mask uses;
+RGBA and mask updates reject mismatched texture formats.
+
+`FontOptions` defaults to printable ASCII. Set `characters` to an explicit UTF-32
+glyph set for other characters or a smaller atlas. Space and `?` are always baked.
+Up to 1024 unique glyphs are supported per font; glyphs not present in the font
+or cache use the fallback. UTF-8 input, line breaks, four-space tabs, and invalid
+UTF-8 replacement are supported. Layout is left-to-right with legacy kerning;
+complex-script shaping, bidirectional layout, and OpenType GPOS shaping are not
+provided. Other font drivers, color/bitmap font support, SVG, and optional
+compression/image dependencies are disabled in the private FreeType build.
+
+Draw position is the first line's top-left, not the baseline. `TextMetrics::size`
+contains maximum line advance and total line height; `ink_bounds` reports the
+actual glyph rectangles, including bearings, relative to that origin. Text uses
+the current camera and clip. Select alpha blending for coverage; font drawing
+preserves renderer state. Raster size is in world units, so camera/window scaling
+also scales text. Bake another font size when sharper text at another scale is needed.
+
+Fonts are move-only and tied to the renderer that created their atlas. They retain
+the texture's graphics context and may outlive the renderer wrapper. Construction,
+drawing, and destruction follow the renderer's main-thread rule. Loading errors,
+unsupported faces, invalid parameters, and an overflowing atlas fail explicitly.
+
+```sh
+ctest --test-dir build/release -R simplegl.font --output-on-failure
+```
+
+## WAV and Ogg audio
+
+Include `<simplegl/audio.hpp>` and link the separate `simplegl::audio` target:
+
+```cmake
+target_link_libraries(my_game PRIVATE simplegl::simplegl simplegl::audio)
+```
+
+```cpp
+simplegl::AudioEngine audio;
+auto effect = audio.load_sound("bounce.wav");
+auto music = audio.load_sound("music.ogg", {.streaming = true, .looping = true});
+music.set_volume(0.4f);
+music.play();
+
+// Later, from your game/control thread:
+effect.play();
+music.pause();
+music.play();                 // Resume from the current cursor.
+music.seek_seconds(12.0f);
+music.stop();                 // Pause and rewind.
+```
+
+Keep `Sound` objects alive for the duration of playback. They are move-only and
+retain their mixer/device, so they can outlive the `AudioEngine` wrapper. An empty
+or moved-from sound rejects operations safely. Use one application thread for
+control calls; miniaudio handles its playback and decode threads internally.
+The wrapper exposes no spatial/3D audio API.
+
+Files load synchronously. By default, effects are decoded to float PCM once,
+avoiding compressed decoding on the playback thread. The mixer shares decoded
+file data between voices loaded with the same path. Load a separate `Sound` for
+each overlapping voice; call `stop()` then `play()` to retrigger a playing effect.
+Loading and resource destruction belong outside time-critical gameplay paths.
+
+Streaming uses miniaudio's background decode worker and two buffered pages instead
+of loading the full track. Streamed seek/rewind operations take effect through the
+audio graph and worker, so cursor changes/output need not be immediate on the
+control thread. Vorbis callback-mode seeking can decode forward from an earlier
+position and is best kept out of latency-sensitive paths. The wrapper caches
+duration at load time, including an Ogg metadata probe when necessary.
+
+Supported compressed Ogg audio is **Vorbis**, not Opus. WAV is decoded by
+miniaudio's built-in WAV decoder. MP3/FLAC decoding, audio encoding, and waveform
+generation are disabled in this build. ALSA and PulseAudio playback backends use
+runtime linking; a working Linux audio service/device is required for playback.
+
+`AudioEngine::create_sound` copies normalized mono/stereo float PCM once and
+supports source-rate conversion. Volume values are linear gains in `[0, 1]`;
+several loud voices can still sum above full scale. The engine defaults to stereo
+48 kHz. A decoded float buffer takes approximately `frames * channels * 4` bytes,
+in addition to engine/voice metadata. Streaming memory depends on the buffered
+window and decoder, rather than total track length.
+
+For a device-free test/mixer, construct `AudioEngine({.device = false})` and call
+`render` with interleaved float output. Offline mixing processes decode jobs
+between small blocks without a worker thread. It cannot run concurrently with
+other calls on the same engine, and `render` is rejected on a device-backed engine.
+
+The player example can verify your own files:
+
+```sh
+./build/release/simplegl_audio_player effect.wav
+./build/release/simplegl_audio_player music.ogg --stream --loop
+./build/release/simplegl_audio_player tests/assets/tone.ogg --stream --muted --milliseconds 250
+ctest --test-dir build/release -R simplegl.audio --output-on-failure
+```
+
+The audio tests need no sound device and check actual decoded samples for both
+formats and load modes, plus seek, looping, EOF/replay, volume, mixing, PCM copying,
+resampling, resource lifetimes, and invalid inputs. Test fixtures are locally
+generated tones; no downloaded audio or FFmpeg build dependency is required.
+
+## Core sprites and image loading
+
+`Sprite`, `Texture`, and `RenderTexture` are available from
+`<simplegl/simplegl.hpp>` and `simplegl::simplegl`, with no optional module needed.
+
+```cpp
+simplegl::Renderer renderer;
+auto texture = renderer.load_texture("assets/hero.png");
+// Alternatively: renderer.create_texture({width, height}, rgba_pixels).
+simplegl::Sprite hero(texture);
+hero.position = {120, 80};
+hero.scale = {2, 1.5f};
+hero.rotation = 0.25f; // Clockwise radians.
+hero.origin = {0.5f, 0.5f}; // Normalized pivot; position is unrotated top-left.
+hero.tint = {255, 180, 120, 200};
+hero.flip_x = true;
+// hero.set_region(simplegl::Rect{0, 0, 32, 32}); // Optional atlas region.
+renderer.begin();
+renderer.draw(hero);
+renderer.end();
+```
+
+Sprites are copyable values with no heap allocation or GPU buffer of their own.
+They reference textures without owning them: keep the `Texture` alive and at the
+same address while a sprite uses it. Copying a sprite shares the image but gives
+it independent transforms/tint. Negative scale components mirror their axes;
+zero scale is culled. `set_texture(image)` resets the atlas region, while
+`set_texture(image, false)` preserves a region if it fits the new image.
+`set_region(std::nullopt)` returns to the full texture. Temporary textures cannot
+be attached directly. Moving an ordinary `Texture` requires reattaching sprites
+to its new object; moving a `RenderTexture` preserves its contained texture address.
+
+`load_texture` decodes PNG, JPEG, BMP, or TGA to RGBA8, uploads it once, then frees
+the decoded CPU pixels. Missing/corrupt files throw with an error message. The
+pinned [stb_image](https://github.com/nothings/stb) implementation is private, with
+no global `stbi_*` link symbols. It occupies a separate archive object, so callers
+using only raw buffers/render textures do not link the decoder into their binary.
+Unsupported formats may be decoded by the application and uploaded with
+`create_texture`. Color/rotation/scale remain ordinary sprite properties regardless
+of how the texture was created.
+
+## Render textures
+
+Create an offscreen RGBA8 image, render through the same `Renderer`, and use its
+read-only `texture()` with sprites or direct texture draws:
+
+```cpp
+auto canvas = renderer.create_render_texture({320, 180});
+renderer.begin(canvas); // Clears transparent black; default view is 320x180.
+renderer.fill_rect({16, 16, 100, 60}, {255, 70, 100, 180});
+renderer.draw(hero); // Existing sprite and font draw APIs work here too.
+renderer.end(); // Submits offscreen work, without presenting the window.
+
+simplegl::Sprite screen(canvas.texture());
+screen.position = {20, 20};
+screen.scale = {2, 2};
+renderer.begin();
+renderer.draw(screen);
+renderer.end();
+```
+
+This follows SFML's general render-texture/texture/sprite model. The implementation
+uses a single ES 3.0 framebuffer attached directly to GPU texture storage, sharing
+the existing context. Switching targets/end automatically submits earlier draws;
+there is no separate `display()` operation, image copy, or CPU/GPU round trip.
+New image contents are undefined until cleared or fully drawn. `begin(canvas)`
+clears; `set_target(canvas)` preserves contents. During a frame, `reset_target()`
+selects the window without clearing it. `clear(color)` clears the entire active
+color buffer and optional depth buffer, regardless of the 2D clip rectangle.
+`end()` selects the window again and only presents if the final draw target was
+the window. A frame's statistics include all targets used within that frame.
+
+Automatic views follow target size. Custom views, clip and blend persist across
+target switches; reset/change them when a pass requires different settings.
+`target_size()` reports active pixel dimensions; `framebuffer_size()` continues to
+report the window drawable. All texture regions/readback use a top-left origin,
+including textures rendered offscreen. Transparent layers keep premultiplied RGB
+on the GPU, so nesting layers, tinting and linear filtering avoid double alpha.
+`Blend::opaque` replaces pixels; `alpha` composites and `additive` sums contributions.
+
+For 3D, create with `{.depth_buffer = true}` and use `Renderer3D` in that frame;
+the window itself can remain depth-free. Render textures allocate no depth buffer
+unless requested. There is no MSAA, stencil, or mipmap storage in this API.
+The RGBA8 attachment costs `width * height * 4` logical GPU bytes; optional 24-bit
+depth is commonly padded by the driver. No CPU image or additional batching buffer
+is retained. Reuse targets instead of reallocating every frame. Recreate with
+`canvas = renderer.create_render_texture(new_size)` when resizing, and reattach
+sprites because replacement destroys the previous texture.
+
+Use `canvas.read_pixels(destination)` explicitly when the CPU needs the image,
+inside or outside a frame. It returns top-to-bottom, straight RGBA8 pixels,
+flushes pending draws, and restores the previous target. `renderer.read_pixels`
+reads the active target during a frame; window framebuffer channels are returned
+unchanged. Both synchronize with the GPU; normal
+compositing stays entirely on the GPU. Byte alpha means unpremultiplication can
+lose RGB precision at low alpha. Additive colors outside straight RGBA8's range
+can saturate on readback.
+
+Sampling the active render texture throws; use two targets and alternate them for
+feedback/ping-pong passes. Targets are move-only and retain the context. Moving
+preserves active target state and the `texture()` reference; destroying an active
+target flushes earlier commands and selects the window. Targets from another
+renderer/context are rejected. All use and destruction stays on the main thread.
+
+```sh
+cmake --build build/release --target simplegl_render_texture
+./build/release/simplegl_render_texture
+./build/release/simplegl_render_texture --image assets/hero.png
+./build/release/simplegl_render_texture --hidden --frames 3
+```
+
+The example draws transformed/tinted sprites into a 320x180 canvas, then reuses
+that canvas at different scales, rotations and tints. It needs no external assets;
+`--image` optionally supplies a file texture instead of its raw checker pixels.
+
+## Rendering and ownership rules
+
+- Use and destroy renderers/textures on the main thread. Debug assertions guard
+  the draw path; setup and resource operations also check at runtime.
+- Call `begin`, issue draws, then call `end`. `end` flushes and swaps only if
+  the final target is the window; offscreen frames do not swap. Destroying
+  a renderer with an unfinished frame abandons that frame.
+- World coordinates grow right and down. Rotation uses clockwise radians.
+  `origin` selects a normalized pivot inside the destination rectangle; the
+  destination's position remains its unrotated top-left corner.
+- Dimensions must be finite and nonnegative. Empty destinations are culled;
+  camera/source rectangles must have positive dimensions. Use UV flips to mirror.
+- The default view is one world unit per active target pixel. `set_view` changes
+  the world rectangle mapped to the full target and persists across frames and
+  target switches. `reset_view` restores the pixel view. Clipping uses target pixels.
+- `framebuffer_size()` is refreshed at `begin` from the actual EGL surface,
+  including high-DPI scaling. A hidden window's native drawable may defer a
+  requested resize until the window is shown.
+- Textures are move-only. They retain the context, so they can safely outlive
+  their renderer. Release them promptly if you want its window/context freed.
+  A texture belongs to exactly one renderer and cannot be drawn by another.
+- Draws preserve submission order. Texture, view, clip, and blend changes flush
+  when required. Updating, filtering, or destroying a texture submits earlier
+  pending draws that use it before modifying the GPU object.
+- Public pixel buffers use straight alpha and ordinary RGBA8. Offscreen GPU
+  images use premultiplied alpha internally; sampling and readback convert as
+  needed. Additive colors exceeding alpha can saturate on straight RGBA8 readback.
+  There is no automatic sRGB conversion or color-management pipeline. `fill_rect`'s explicit color replaces
+  `DrawOptions::tint`.
+- The renderer owns its graphics state exclusively. Raw GL calls into its context
+  are unsupported. SDL's event queue is shared; route events by `window_id()` if
+  your application uses several windows.
+- Vsync is requested by default, but can be unavailable. Check `vsync_enabled()`
+  and add application-side pacing when needed. The demo does this.
+- Setup/resource failures throw `std::runtime_error`. Invalid arguments throw
+  `std::invalid_argument`; frame misuse throws `std::logic_error`. Exceptions are
+  for errors, not normal render-loop control flow.
+
+## Performance choices
+
+- One draw call per adjacent texture/state batch, up to the configured capacity.
+  Overflow flushes automatically without dropping sprites or growing storage.
+- Each visible quad uploads **44 bytes**: a six-float affine transform, a
+  four-float UV rectangle, and four byte-sized color channels. Four strip vertices
+  are generated using `gl_VertexID`; no static quad/index buffers are needed.
+- The fixed staging buffer is allocated once without initialization. At the
+  default capacity of 4096, CPU instance storage is **180,224 bytes (176 KiB)**.
+  Normal draws and state changes do not allocate C++ heap storage.
+- No trigonometry for unrotated sprites. Off-view transformed bounds, zero-size
+  rectangles, and alpha-zero draws with alpha/additive blending are culled before
+  upload. Opaque draws retain alpha-zero pixels correctly.
+- GPU uploads orphan the stream buffer to reduce read/write synchronization.
+  Its logical capacity matches CPU staging; drivers can retain additional backing
+  allocations for in-flight work. This is not a hard bound on driver memory.
+- Textures retain no CPU pixel copy and support subregion updates. A base RGBA8
+  texture costs `width * height * 4` GPU bytes before driver padding/metadata.
+- Ordinary 2D windows request no depth, stencil, or multisample buffer. A depth
+  buffer is requested explicitly for 3D windows.
+- Modern C++ is used where it helps ownership, bounded data access, or avoids
+  work: moves, `std::span`, `make_unique_for_overwrite`, and compile-time layout
+  checks. Resource creation retains a shared context; draws do not increment
+  reference counts. There are no virtual draw interfaces or global sprite buffers.
+
+Grouping assets in an atlas reduces texture switches while preserving painter
+order. Smaller batches reduce staging RAM but increase draw calls. Overdraw and
+texture bandwidth still depend on your content; the library cannot optimize them
+away automatically.
+
+## Tests and measurements
+
+On the current desktop:
+
+```sh
+ctest --test-dir build/release --output-on-failure
+./build/release/simplegl_benchmark
+```
+
+Headless X11 with Mesa software rendering:
+
+```sh
+xvfb-run -a env SDL_VIDEO_DRIVER=x11 LIBGL_ALWAYS_SOFTWARE=1 LP_NUM_THREADS=2 \
+    MESA_GLES_VERSION_OVERRIDE=3.0 \
+    ctest --test-dir build/release --output-on-failure
+```
+
+GCC AddressSanitizer and UndefinedBehaviorSanitizer:
+
+```sh
+cmake -S . -B build/debug -G Ninja -DCMAKE_CXX_COMPILER=g++ \
+    -DCMAKE_BUILD_TYPE=Debug -DSIMPLEGL_SANITIZERS=ON
+cmake --build build/debug --parallel
+env SDL_VIDEO_DRIVER=x11 ASAN_OPTIONS=detect_leaks=1 \
+    ctest --test-dir build/debug --output-on-failure
+```
+
+The integration test checks rendered pixels, transparency order, capacity
+boundaries, UVs, clipping, transforms, resizing, resource lifetimes, independent
+contexts, errors, and C++ allocation counts. It briefly shows a small window to
+exercise native resize. Allocation instrumentation runs in the non-ASan build so
+that it does not replace the sanitizer's memory operators.
+
+The local software graphics stack has a separately reproduced 112-byte
+LeakSanitizer report; hardware leak checking passes. The validation record
+includes the standalone SDL/GLES reproducer and distinguishes these results.
+
+`read_pixels` is a diagnostic API that flushes and synchronizes with the GPU.
+Avoid it during gameplay. Benchmark submission time includes driver stalls;
+synchronized total time includes presentation and final readback. Neither is a
+GPU-only measurement. See [the validation record](docs/validation.md) for measured
+results and limitations.
+
+## Binary size
+
+`simplegl` builds as a static library. SDL is shared by default, so a small
+executable still requires the installed SDL, GLES/EGL, and C++ runtime libraries.
+Shared-library dependencies must be included when evaluating distribution size.
+
+For a static SDL3 library, configure a separate build with
+`-DSIMPLEGL_STATIC_SDL=ON`. This includes SDL code in the executable, but still
+uses system graphics/window/audio dependencies required by that SDL build. A
+custom SDL build with unused subsystems disabled can reduce this further.
+
+`SIMPLEGL_OPTIMIZE_SIZE=ON` enables `-Os`, function/data sections, and linker
+garbage collection. `SIMPLEGL_ENABLE_IPO=ON` enables checked GCC link-time
+optimization. Keep symbols in build artifacts; strip a separate distribution copy:
+
+```sh
+strip --strip-unneeded -o build/release/simplegl_demo.stripped \
+    build/release/simplegl_demo
+stat -c '%n %s bytes' build/release/simplegl_demo.stripped
+```
+
+## Reference projects and licensing
+
+The supplied `sdl3-cross` project informed the SDL/ES setup and instanced-sprite
+approach. SFML 3.1.0 informed the use of small graphics value types and explicit
+resource ownership. This is a new implementation, not a copy of either engine.
+It does not depend on SFML or GLM. Its optional text module uses FreeType.
+
+simplegl's own code is [MIT licensed](LICENSE). SDL3 has its own zlib license;
+retain its license notice when redistributing SDL, including a static build.
+Miniaudio offers public-domain/MIT-0 licensing and its bundled stb_vorbis provides
+its own public-domain/MIT terms. Audio installations include both upstream notices.
+The text module includes FreeType's license notices on install. Portions of this
+software are copyright © 1996–2026 The FreeType Project (www.freetype.org).
+All rights reserved. The supplied Comic Sans font is an application/test asset;
+it is not included in the library installation or covered by simplegl's MIT license.
+The 3D module installs the fastgltf, simdjson, and simdutf licenses. The
+example GLB meshes are original simplegl assets under the project's MIT license.
