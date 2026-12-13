@@ -1,6 +1,9 @@
 #include <simplegl/simplegl.hpp>
-#if defined(SIMPLEGL_CONSUMER_3D)
+#if defined(SIMPLEGL_CONSUMER_3D) || defined(SIMPLEGL_CONSUMER_PHYSICS)
 #include <simplegl/mesh3d.hpp>
+#endif
+#if defined(SIMPLEGL_CONSUMER_PHYSICS)
+#include <simplegl/physics.hpp>
 #endif
 #if defined(SIMPLEGL_CONSUMER_TEXT)
 #include <simplegl/font.hpp>
@@ -11,6 +14,15 @@
 #endif
 
 int main() {
+#if defined(SIMPLEGL_CONSUMER_PHYSICS)
+    const simplegl::MeshData floor{
+        .vertices = {{{-5, 0, -5}}, {{-5, 0, 5}}, {{5, 0, 5}}, {{5, 0, -5}}},
+        .indices = {0, 1, 2, 0, 2, 3},
+    };
+    simplegl::PhysicsWorld world(floor, simplegl::TrainingCourse(0), {0, 0, 0});
+    world.step({1, 0, 0});
+    if (world.pose(1).feet.x <= 0) return 1;
+#endif
 #if defined(SIMPLEGL_CONSUMER_AUDIO)
     simplegl::AudioEngine audio({.device = false});
     auto sound = audio.create_sound(std::array<float, 4>{0, 0.1f, 0.2f, 0}, 1, 48000);

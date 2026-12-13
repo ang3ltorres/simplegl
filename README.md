@@ -16,6 +16,8 @@ single-channel glyph atlases.
 The optional `simplegl::three_d` target adds colored triangle meshes, Phong
 lighting with Gouraud shading, depth testing, camera matrices, and glTF 2.0
 loading with fastgltf.
+The core's optional physics support provides a Jolt-based capsule controller,
+static mesh collision, and a moving lift through `<simplegl/physics.hpp>`.
 
 Textures also accept decoded RGBA8 buffers, so applications can supply other
 image formats through their own
@@ -56,8 +58,8 @@ The demo needs no external assets. Escape closes it. For a short smoke run:
 
 ### Dependency retrieval and reuse
 
-All third-party source retrieval happens through CMake `FetchContent`, with
-immutable commit URLs, SHA-256 checks, and TLS verification:
+Third-party source retrieval uses CMake `FetchContent`, pinned revisions,
+SHA-256 checks, and TLS verification.
 
 | Dependency | Version | Behavior |
 | --- | --- | --- |
@@ -67,6 +69,7 @@ immutable commit URLs, SHA-256 checks, and TLS verification:
 | FreeType | 2.14.3 | Fetch when text is enabled; compile only the TrueType/SFNT/grayscale subset into `simplegl_text` |
 | stb_image | 2.34, commit `6b5799bae8a1fe3792691ef4b72ae26434c3e799` | Fetch through CMake; compile PNG/JPEG/BMP/TGA decoding into a separate core archive object, linked only if file loading is used |
 | fastgltf | 1.0.2 | CMake fetches and builds the static glTF parser with its pinned simdjson and simdutf dependencies when 3D is enabled |
+| Jolt Physics | 5.7.0 | CMake fetches and builds the static CPU library when `SIMPLEGL_BUILD_PHYSICS` is enabled |
 
 Sources stay under `build/release/_deps`. Subsequent configure/build steps reuse
 the downloaded sources and unchanged object files; they do not download or rebuild
@@ -79,14 +82,14 @@ variant is missing, CMake builds that variant. SDL's own tests/examples are disa
 Fetched SDL's headers, library, package config, and license are included on install.
 The installed simplegl package also retains the SDL source fallback for consumers.
 
-For a core-only build, set `-DSIMPLEGL_BUILD_AUDIO=OFF -DSIMPLEGL_BUILD_TEXT=OFF
--DSIMPLEGL_BUILD_3D=OFF`; miniaudio, FreeType, and fastgltf are then neither
-downloaded nor compiled. The Pong target
-requires text and is omitted when text support is disabled. CMake's standard
+For a 2D rendering-only build, set `-DSIMPLEGL_BUILD_AUDIO=OFF -DSIMPLEGL_BUILD_TEXT=OFF
+-DSIMPLEGL_BUILD_3D=OFF -DSIMPLEGL_BUILD_PHYSICS=OFF`. The Pong target requires
+text. CMake's standard
 `FETCHCONTENT_SOURCE_DIR_SIMPLEGL_SDL3` and
 `FETCHCONTENT_SOURCE_DIR_SIMPLEGL_MINIAUDIO` / `FETCHCONTENT_SOURCE_DIR_SIMPLEGL_FREETYPE` /
-`FETCHCONTENT_SOURCE_DIR_SIMPLEGL_FASTGLTF`
-and `FETCHCONTENT_SOURCE_DIR_SIMPLEGL_STB` overrides can point to existing
+`FETCHCONTENT_SOURCE_DIR_SIMPLEGL_FASTGLTF` /
+`FETCHCONTENT_SOURCE_DIR_JOLT_PHYSICS` and `FETCHCONTENT_SOURCE_DIR_SIMPLEGL_STB`
+overrides can point to existing
 source checkouts for offline use. Network access is needed only when required
 source archives are not already available in the build cache or supplied locally.
 
@@ -186,6 +189,24 @@ The exported target supplies C++20 and its link dependencies.
 
 Link `simplegl::audio` for audio, `simplegl::text` for fonts, and `simplegl::three_d`
 for 3D/glTF. Core-only executables do not pull their implementations into the binary.
+
+Physics uses `simplegl::simplegl`. Include `<simplegl/physics.hpp>` for
+`simplegl::TrainingCourse`, `simplegl::PhysicsPose`, and `simplegl::PhysicsWorld`.
+With a `simplegl::MeshData` map from `<simplegl/mesh3d.hpp>`, create the world
+and advance it at `PhysicsWorld::ticks_per_second` (60 Hz).
+
+```cpp
+simplegl::TrainingCourse course(map.bounds.min.y);
+simplegl::PhysicsWorld world(map, course, {0, map.bounds.min.y, 0});
+world.step({0, 0, 4});  // Walking velocity in world units per second.
+const simplegl::PhysicsPose pose = world.pose(1.0f);
+```
+
+Pass `true` as the second argument to `step` on the tick you want to request a jump.
+
+Use `find_package(simplegl CONFIG REQUIRED COMPONENTS physics)` to require
+physics in an installed package. CMake links the bundled Jolt archive through
+the core target. Static linking brings it into executables that use physics.
 
 ```cpp
 #include <simplegl/simplegl.hpp>

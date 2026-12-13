@@ -18,6 +18,7 @@ option(SIMPLEGL_STATIC_SDL "Link the installed static SDL3 instead of shared SDL
 option(SIMPLEGL_BUILD_AUDIO "Build WAV/Ogg playback using miniaudio" ON)
 option(SIMPLEGL_BUILD_TEXT "Build TrueType text rendering using FreeType" ON)
 option(SIMPLEGL_BUILD_3D "Build 3D rendering and glTF loading" ON)
+option(SIMPLEGL_BUILD_PHYSICS "Build Jolt physics support into the core library" ON)
 
 set(simplegl_need_text ${SIMPLEGL_BUILD_TEXT})
 if(SIMPLEGL_BUILD_EXAMPLES AND SIMPLEGL_BUILD_3D)
@@ -70,6 +71,12 @@ target_compile_definitions(simplegl PRIVATE STBI_ONLY_PNG STBI_ONLY_JPEG STBI_ON
     STBI_NO_HDR STBI_NO_LINEAR)
 set_source_files_properties(src/stb_image_backend.c PROPERTIES COMPILE_OPTIONS -w)
 simplegl_configure(simplegl)
+
+if(SIMPLEGL_BUILD_PHYSICS)
+    find_package(Threads REQUIRED)
+    target_sources(simplegl PRIVATE src/physics.cpp)
+    target_link_libraries(simplegl PRIVATE Jolt::Jolt Threads::Threads)
+endif()
 
 if(SIMPLEGL_BUILD_3D)
     add_library(simplegl_3d STATIC src/mesh3d.cpp src/math3d.cpp src/gltf.cpp)
@@ -218,6 +225,11 @@ endif()
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 install(TARGETS simplegl EXPORT simpleglTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+if(SIMPLEGL_BUILD_PHYSICS)
+    install(TARGETS Jolt EXPORT simpleglTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}/simplegl)
+    install(FILES ${jolt_physics_SOURCE_DIR}/LICENSE
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/simplegl/jolt)
+endif()
 if(SIMPLEGL_BUILD_3D)
     install(TARGETS simplegl_3d EXPORT simpleglTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
     install(FILES ${simplegl_fastgltf_SOURCE_DIR}/LICENSE.md

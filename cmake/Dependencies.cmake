@@ -69,6 +69,46 @@ if(SIMPLEGL_BUILD_3D)
         fc8dbc04e03ad4efc08a647ffe7f995b811a95bc04c0e85a56d5277c6593fa5f)
 endif()
 
+if(SIMPLEGL_BUILD_PHYSICS)
+    function(simplegl_fetch_jolt)
+        # Build only the CPU physics library. Keep x86-64 at its baseline SIMD level.
+        set(JPH_BUILD_SHARED_LIBS OFF)
+        set(OVERRIDE_CXX_FLAGS OFF)
+        set(INTERPROCEDURAL_OPTIMIZATION OFF)
+        set(GENERATE_DEBUG_SYMBOLS OFF)
+        set(CPP_RTTI_ENABLED ${SIMPLEGL_SANITIZERS})
+        set(ENABLE_INSTALL OFF)
+        set(ENABLE_ALL_WARNINGS OFF)
+        set(ENABLE_OBJECT_STREAM OFF)
+        set(DEBUG_RENDERER_IN_DEBUG_AND_RELEASE OFF)
+        set(PROFILER_IN_DEBUG_AND_RELEASE OFF)
+        set(JPH_USE_CPU_COMPUTE OFF)
+        set(JPH_USE_DX12 OFF)
+        set(JPH_USE_VK OFF)
+        set(JPH_USE_MTL OFF)
+        foreach(feature IN ITEMS SSE4_1 SSE4_2 AVX AVX2 AVX512 LZCNT TZCNT F16C FMADD)
+            set(USE_${feature} OFF)
+        endforeach()
+
+        FetchContent_Declare(jolt_physics
+            URL https://codeload.github.com/jrouwe/JoltPhysics/tar.gz/refs/tags/v5.7.0
+            URL_HASH SHA256=9a0a405f2375dc4bd9f72486c56e1cbc7794c6a62e42fc48fadea45dfc93dacc
+            TLS_VERIFY TRUE
+            DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+            SOURCE_SUBDIR Build
+        )
+        FetchContent_MakeAvailable(jolt_physics)
+        target_include_directories(Jolt SYSTEM INTERFACE "$<BUILD_INTERFACE:${jolt_physics_SOURCE_DIR}>")
+        set_target_properties(Jolt PROPERTIES EXPORT_NAME jolt)
+        if(SIMPLEGL_OPTIMIZE_SIZE)
+            target_compile_options(Jolt PRIVATE $<$<NOT:$<CONFIG:Debug>>:-Os>
+                -ffunction-sections -fdata-sections)
+        endif()
+        set(jolt_physics_SOURCE_DIR "${jolt_physics_SOURCE_DIR}" PARENT_SCOPE)
+    endfunction()
+    simplegl_fetch_jolt()
+endif()
+
 if(SIMPLEGL_STATIC_SDL)
     set(simplegl_sdl_target SDL3::SDL3-static)
 else()
