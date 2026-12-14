@@ -9,7 +9,7 @@
 
 int main(int argc, char** argv) {
     if (argc < 2) {
-        std::fprintf(stderr, "usage: simplegl_audio_player FILE.wav|FILE.ogg [--stream] [--loop] [--muted] [--milliseconds N]\n");
+        std::fprintf(stderr, "usage: simplegl_audio_player FILE.wav|FILE.ogg|FILE.mp3 [--stream] [--loop] [--muted] [--milliseconds N]\n");
         return 2;
     }
     try {

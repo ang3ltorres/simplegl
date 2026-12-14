@@ -11,7 +11,7 @@ test asset and is outside the library installation.
 
 ## Audio fixtures
 
-`tone.wav` and `tone.ogg` are locally generated 100 ms mono 440 Hz sine waves,
+`tone.wav`, `tone.ogg`, and `tone.mp3` are locally generated 100 ms mono 440 Hz sine waves,
 48 kHz sample rate. They contain no downloaded recordings and may be used under
 the project's MIT license. `invalid.ogg` is deliberately malformed input.
 
@@ -21,6 +21,7 @@ Regeneration requires FFmpeg as a developer tool, not a build/runtime dependency
 ffmpeg -f lavfi -i sine=frequency=440:sample_rate=48000:duration=0.1 \
     -ac 1 -c:a pcm_s16le tests/assets/tone.wav
 ffmpeg -i tests/assets/tone.wav -c:a libvorbis -q:a 3 tests/assets/tone.ogg
+ffmpeg -i tests/assets/tone.wav -c:a libmp3lame -q:a 5 tests/assets/tone.mp3
 ```
 # Image fixtures
 

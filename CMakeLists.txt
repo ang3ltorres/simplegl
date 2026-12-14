@@ -15,7 +15,7 @@ option(SIMPLEGL_OPTIMIZE_SIZE "Optimize simplegl and its tools for size" OFF)
 option(SIMPLEGL_ENABLE_IPO "Enable link-time optimization" OFF)
 option(SIMPLEGL_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(SIMPLEGL_STATIC_SDL "Link the installed static SDL3 instead of shared SDL3" OFF)
-option(SIMPLEGL_BUILD_AUDIO "Build WAV/Ogg playback using miniaudio" ON)
+option(SIMPLEGL_BUILD_AUDIO "Build WAV, Ogg Vorbis, and MP3 playback using miniaudio" ON)
 option(SIMPLEGL_BUILD_TEXT "Build TrueType text rendering using FreeType" ON)
 option(SIMPLEGL_BUILD_3D "Build 3D rendering and glTF loading" ON)
 option(SIMPLEGL_BUILD_PHYSICS "Build Jolt physics support into the core library" ON)
@@ -101,7 +101,7 @@ if(SIMPLEGL_BUILD_AUDIO)
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
         $<INSTALL_INTERFACE:include>)
     target_include_directories(simplegl_audio SYSTEM PRIVATE ${simplegl_miniaudio_SOURCE_DIR})
-    target_compile_definitions(simplegl_audio PRIVATE MA_NO_ENCODING MA_NO_FLAC MA_NO_MP3
+    target_compile_definitions(simplegl_audio PRIVATE MA_NO_ENCODING MA_NO_FLAC
         MA_NO_GENERATION MA_ENABLE_ONLY_SPECIFIC_BACKENDS MA_ENABLE_ALSA MA_ENABLE_PULSEAUDIO)
     target_link_libraries(simplegl_audio PRIVATE Threads::Threads ${CMAKE_DL_LIBS} m)
     simplegl_configure(simplegl_audio)

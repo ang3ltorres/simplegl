@@ -157,7 +157,7 @@ Sound AudioEngine::load_sound(const char* path, const SoundOptions& options) {
     const ma_uint32 flags = MA_SOUND_FLAG_NO_SPATIALIZATION |
         (options.streaming ? MA_SOUND_FLAG_STREAM : MA_SOUND_FLAG_DECODE);
     check(ma_sound_init_from_file(&state_->engine, path, flags, nullptr, nullptr, &sound->sound),
-          "loading WAV/Ogg sound");
+          "loading sound file");
     sound->initialized = true;
     ma_sound_set_looping(&sound->sound, options.looping ? MA_TRUE : MA_FALSE);
     const auto length_result = ma_sound_get_length_in_seconds(&sound->sound, &sound->duration);

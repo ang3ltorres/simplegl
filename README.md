@@ -9,7 +9,7 @@ rotation, tinting, UV flips, an axis-aligned camera, scissor clipping,
 alpha/opaque/additive blending, offscreen render textures, and a lightweight
 `Sprite` class. PNG/JPEG/BMP/TGA files can be loaded directly. SDL events remain available directly.
 
-The optional `simplegl::audio` target provides WAV and Ogg Vorbis playback through
+The optional `simplegl::audio` target provides WAV, Ogg Vorbis, and MP3 playback through
 miniaudio, with decoded effects, streaming music, mixing, looping, and volume controls.
 The optional `simplegl::text` target renders TrueType fonts with FreeType and
 single-channel glyph atlases.
@@ -394,7 +394,7 @@ unsupported faces, invalid parameters, and an overflowing atlas fail explicitly.
 ctest --test-dir build/release -R simplegl.font --output-on-failure
 ```
 
-## WAV and Ogg audio
+## WAV, Ogg Vorbis, and MP3 audio
 
 Include `<simplegl/audio.hpp>` and link the separate `simplegl::audio` target:
 
@@ -436,10 +436,9 @@ control thread. Vorbis callback-mode seeking can decode forward from an earlier
 position and is best kept out of latency-sensitive paths. The wrapper caches
 duration at load time, including an Ogg metadata probe when necessary.
 
-Supported compressed Ogg audio is **Vorbis**, not Opus. WAV is decoded by
-miniaudio's built-in WAV decoder. MP3/FLAC decoding, audio encoding, and waveform
-generation are disabled in this build. ALSA and PulseAudio playback backends use
-runtime linking; a working Linux audio service/device is required for playback.
+Ogg files use the Vorbis codec. WAV and MP3 use miniaudio's built-in decoders.
+ALSA and PulseAudio playback backends use runtime linking and require a working
+Linux audio service or device for playback.
 
 `AudioEngine::create_sound` copies normalized mono/stereo float PCM once and
 supports source-rate conversion. Volume values are linear gains in `[0, 1]`;
@@ -458,12 +457,13 @@ The player example can verify your own files:
 ```sh
 ./build/release/simplegl_audio_player effect.wav
 ./build/release/simplegl_audio_player music.ogg --stream --loop
+./build/release/simplegl_audio_player music.mp3 --stream
 ./build/release/simplegl_audio_player tests/assets/tone.ogg --stream --muted --milliseconds 250
 ctest --test-dir build/release -R simplegl.audio --output-on-failure
 ```
 
-The audio tests need no sound device and check actual decoded samples for both
-formats and load modes, plus seek, looping, EOF/replay, volume, mixing, PCM copying,
+The audio tests need no sound device and check actual decoded samples for all
+three formats in both load modes, plus seek, looping, EOF/replay, volume, mixing, PCM copying,
 resampling, resource lifetimes, and invalid inputs. Test fixtures are locally
 generated tones; no downloaded audio or FFmpeg build dependency is required.
 

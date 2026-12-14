@@ -42,7 +42,7 @@ void file_playback(const char* name, bool streaming) {
     sound.play();
     std::array<float, 960> output{}; // 10 ms of stereo at 48 kHz.
     audio.render(output);
-    expect(energy(output) > 0.0001f, "WAV/Ogg must decode to a non-silent signal");
+    expect(energy(output) > 0.0001f, "file must decode to a non-silent signal");
     expect(sound.position_seconds() > 0, "playback cursor advances");
     sound.pause();
     const float paused_position = sound.position_seconds();
@@ -158,8 +158,10 @@ int main() {
     try {
         file_playback("tone.wav", false);
         file_playback("tone.ogg", false);
+        file_playback("tone.mp3", false);
         file_playback("tone.wav", true);
         file_playback("tone.ogg", true);
+        file_playback("tone.mp3", true);
         pcm_and_lifetimes();
         validation();
     } catch (const std::exception& error) {

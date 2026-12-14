@@ -69,7 +69,7 @@ public:
     AudioEngine(AudioEngine&&) = delete;
     AudioEngine& operator=(AudioEngine&&) = delete;
 
-    // WAV and Ogg Vorbis files. No Opus support. Loading is synchronous; do it
+    // WAV, Ogg Vorbis, and MP3 files. Loading is synchronous; do it
     // before latency-sensitive gameplay. File data is owned by the mixer.
     [[nodiscard]] Sound load_sound(const char* path, const SoundOptions& options = {});
 
