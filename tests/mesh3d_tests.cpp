@@ -3,6 +3,8 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <fstream>
+#include <iterator>
 #include <limits>
 #include <numbers>
 #include <stdexcept>
@@ -246,6 +248,31 @@ void depth_and_pipeline() {
     }
     std::puts("PASS 3D depth, clipping, 2D interop, culling, GPU storage, moves, and context lifetimes");
 }
+
+void textured_cutout() {
+    Renderer renderer(options());
+    Renderer3D scene(renderer);
+    std::ifstream source(SIMPLEGL_GLTF_FIXTURES "/images/checker.png", std::ios::binary);
+    const std::vector<char> encoded(std::istreambuf_iterator<char>{source}, {});
+    const auto bytes = std::as_bytes(std::span(encoded));
+    MeshData quad;
+    quad.vertices = {{{-1, 1, 0}}, {{1, 1, 0}}, {{-1, -1, 0}}, {{1, -1, 0}}};
+    quad.indices = {0, 2, 1, 1, 2, 3};
+    quad.texture_coordinates = {{0, 0}, {1, 0}, {0, 1}, {1, 1}};
+    quad.textures.push_back({.image = {bytes.begin(), bytes.end()},
+        .min_filter = MeshFilter::nearest, .mag_filter = MeshFilter::nearest});
+    quad.draw_ranges.push_back({.index_count = 6, .texture = 0, .alpha_cutoff = 0.75f});
+    const auto mesh = scene.create_mesh(quad);
+    std::vector<Color> image(64 * 64);
+    renderer.begin();
+    scene.draw(mesh, {});
+    renderer.read_pixels(image);
+    color_is(pixel(image, 16, 16), red, "texture top-left");
+    color_is(pixel(image, 48, 16), {0, 255, 0, 255}, "texture top-right");
+    color_is(pixel(image, 16, 48), blue, "texture bottom-left");
+    color_is(pixel(image, 48, 48), {0, 0, 0, 255}, "alpha cutout leaves the clear color");
+    renderer.end();
+}
 }
 
 int main() {
@@ -255,6 +282,7 @@ int main() {
         math_and_loader();
         phong_gouraud();
         depth_and_pipeline();
+        textured_cutout();
     } catch (const std::exception& error) {
         std::fprintf(stderr, "FAIL: %s\n", error.what());
         return 1;

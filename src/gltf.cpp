@@ -11,6 +11,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 
 namespace simplegl {
 namespace {
@@ -178,6 +179,62 @@ void bake_skin(std::span<Vertex3D> vertices, std::span<Vec3> normals, const fg::
     });
 }
 
+std::span<const std::byte> loaded_bytes(const fg::DataSource& source) {
+    return std::visit([](const auto& item) -> std::span<const std::byte> {
+        if constexpr (requires { item.bytes; }) return {item.bytes.data(), item.bytes.size()};
+        return {};
+    }, source);
+}
+
+MeshTexture load_texture(const fg::Asset& asset, std::size_t index) {
+    const auto& texture = at(asset.textures, index, "invalid texture index");
+    if (!texture.imageIndex) fail("base-color texture needs an image");
+    const auto& image = at(asset.images, *texture.imageIndex, "invalid image index");
+    auto bytes = loaded_bytes(image.data);
+    if (const auto* source = std::get_if<fg::sources::BufferView>(&image.data)) {
+        const auto& view = at(asset.bufferViews, source->bufferViewIndex, "invalid image buffer view");
+        const auto& buffer = at(asset.buffers, view.bufferIndex, "invalid image buffer");
+        const auto storage = loaded_bytes(buffer.data);
+        if (view.byteOffset > storage.size() || view.byteLength > storage.size() - view.byteOffset) {
+            fail("image buffer view exceeds its buffer");
+        }
+        bytes = storage.subspan(view.byteOffset, view.byteLength);
+    }
+    if (bytes.empty()) fail("image data is unavailable");
+    MeshTexture result;
+    result.image.assign(bytes.begin(), bytes.end());
+    if (texture.samplerIndex) {
+        const auto& sampler = at(asset.samplers, *texture.samplerIndex, "invalid sampler index");
+        result.wrap_s = static_cast<MeshWrap>(sampler.wrapS);
+        result.wrap_t = static_cast<MeshWrap>(sampler.wrapT);
+        result.min_filter = static_cast<MeshFilter>(sampler.minFilter.value_or(fg::Filter::LinearMipMapLinear));
+        result.mag_filter = static_cast<MeshFilter>(sampler.magFilter.value_or(fg::Filter::Linear));
+    }
+    return result;
+}
+
+void batch_materials(MeshData& mesh) {
+    auto ranges = std::move(mesh.draw_ranges);
+    mesh.draw_ranges.clear();
+    std::ranges::stable_sort(ranges, {}, [](const MeshDrawRange& range) {
+        return std::pair{range.texture, range.alpha_cutoff};
+    });
+    std::vector<std::uint32_t> indices;
+    indices.reserve(mesh.indices.size());
+    for (auto range : ranges) {
+        const auto chunk = std::span(mesh.indices).subspan(range.first_index, range.index_count);
+        range.first_index = indices.size();
+        indices.insert(indices.end(), chunk.begin(), chunk.end());
+        if (!mesh.draw_ranges.empty() && mesh.draw_ranges.back().texture == range.texture &&
+            mesh.draw_ranges.back().alpha_cutoff == range.alpha_cutoff) {
+            mesh.draw_ranges.back().index_count += range.index_count;
+        } else {
+            mesh.draw_ranges.push_back(range);
+        }
+    }
+    mesh.indices.swap(indices);
+}
+
 void add_flat_normals(MeshData& mesh, std::size_t base, std::size_t first_index) {
     const auto index_count = mesh.indices.size() - first_index;
     constexpr auto max_vertices = static_cast<std::size_t>(std::numeric_limits<int>::max()) / sizeof(Vertex3D);
@@ -186,6 +243,12 @@ void add_flat_normals(MeshData& mesh, std::size_t base, std::size_t first_index)
     // so faces that originally shared an index can keep different normals.
     const auto primitive = std::span(mesh.vertices).subspan(base);
     const std::vector<Vertex3D> source(primitive.begin(), primitive.end());
+    std::vector<Vec2> uv;
+    if (!mesh.texture_coordinates.empty()) {
+        const auto coordinates = std::span(mesh.texture_coordinates).subspan(base);
+        uv.assign(coordinates.begin(), coordinates.end());
+        mesh.texture_coordinates.resize(base);
+    }
     mesh.vertices.resize(base);
     mesh.normals.resize(base);
     for (std::size_t i = first_index; i < mesh.indices.size(); i += 3) {
@@ -194,6 +257,7 @@ void add_flat_normals(MeshData& mesh, std::size_t base, std::size_t first_index)
         const Vertex3D c = source[mesh.indices[i + 2] - base];
         const Vec3 n = detail::unit_normal(cross(b.position - a.position, c.position - a.position));
         for (std::size_t corner = 0; corner < 3; ++corner) {
+            if (!uv.empty()) mesh.texture_coordinates.push_back(uv[mesh.indices[i + corner] - base]);
             mesh.indices[i + corner] = static_cast<std::uint32_t>(mesh.vertices.size() + corner);
         }
         mesh.vertices.insert(mesh.vertices.end(), {a, b, c});
@@ -202,7 +266,8 @@ void add_flat_normals(MeshData& mesh, std::size_t base, std::size_t first_index)
 }
 
 void append_primitive(MeshData& mesh, const fg::Asset& asset, const fg::Primitive& primitive,
-                      const fg::math::nmat4x4& world, const JointMatrices* skin, bool load_normals) {
+                      const fg::math::nmat4x4& world, const JointMatrices* skin, const GltfOptions& options,
+                      std::vector<std::optional<std::size_t>>& texture_indices) {
     using enum fg::PrimitiveType;
     if (primitive.type != Triangles && primitive.type != TriangleStrip && primitive.type != TriangleFan) return;
 
@@ -229,15 +294,47 @@ void append_primitive(MeshData& mesh, const fg::Asset& asset, const fg::Primitiv
     if (positions.count > max_indices / sizeof(Vertex3D) - base ||
         triangle_count > (max_indices - mesh.indices.size()) / 3) fail("mesh exceeds GPU draw limits");
 
+    MeshDrawRange range{.first_index = first_index, .texture = {}};
     fg::math::nvec4 base_color(1.0f);
     if (primitive.materialIndex) {
-        base_color = at(asset.materials, *primitive.materialIndex, "invalid material index").pbrData.baseColorFactor;
+        const auto& material = at(asset.materials, *primitive.materialIndex, "invalid material index");
+        base_color = material.pbrData.baseColorFactor;
+        if (options.load_textures) {
+            if (material.alphaMode == fg::AlphaMode::Blend) fail("blended 3D materials are unsupported");
+            if (material.alphaMode == fg::AlphaMode::Mask) {
+                if (!std::isfinite(material.alphaCutoff) || material.alphaCutoff < 0) fail("invalid alpha cutoff");
+                range.alpha_cutoff = material.alphaCutoff;
+            }
+            if (const auto& info = material.pbrData.baseColorTexture) {
+                auto& cached = at(texture_indices, info->textureIndex, "invalid base-color texture index");
+                if (!cached) {
+                    mesh.textures.push_back(load_texture(asset, info->textureIndex));
+                    texture_indices[info->textureIndex] = mesh.textures.size() - 1;
+                }
+                range.texture = texture_indices[info->textureIndex];
+                const auto attribute = primitive.findAttribute("TEXCOORD_" + std::to_string(info->texCoordIndex));
+                if (attribute == primitive.attributes.end()) fail("base-color texture needs texture coordinates");
+                const auto& uv = at(asset.accessors, attribute->accessorIndex, "invalid texture coordinate accessor");
+                const bool valid = uv.normalized
+                    ? uv.componentType == fg::ComponentType::UnsignedByte || uv.componentType == fg::ComponentType::UnsignedShort
+                    : uv.componentType == fg::ComponentType::Float;
+                if (!valid || uv.type != fg::AccessorType::Vec2 || uv.count != positions.count) fail("invalid texture coordinates");
+                check_accessor(asset, uv);
+                mesh.texture_coordinates.resize(base + positions.count);
+                fg::iterateAccessorWithIndex<fg::math::fvec2>(asset, uv, [&](const auto& value, std::size_t i) {
+                    if (!std::isfinite(value[0]) || !std::isfinite(value[1])) fail("nonfinite texture coordinates");
+                    mesh.texture_coordinates[base + i] = {value[0], value[1]};
+                });
+            }
+        }
     }
-    const auto vertex_color = [&](const auto& rgba) {
+    if (options.load_textures) mesh.texture_coordinates.resize(base + positions.count);
+    const auto vertex_color = [&](const auto& rgba, float alpha) {
         return Color{channel(base_color[0] * rgba[0]), channel(base_color[1] * rgba[1]),
-                     channel(base_color[2] * rgba[2]), 255};
+                     channel(base_color[2] * rgba[2]), options.load_textures
+                         ? channel(base_color[3] * alpha) : std::uint8_t{255}};
     };
-    const Color solid = vertex_color(fg::math::fvec3(1.0f));
+    const Color solid = vertex_color(fg::math::fvec3(1.0f), 1.0f);
     fg::iterateAccessor<fg::math::fvec3>(asset, positions, [&](const auto& position_value) {
         const fg::math::nvec4 local(position_value[0], position_value[1], position_value[2], 1.0f);
         // Joint matrices already include the scene transform for skinned vertices.
@@ -247,7 +344,7 @@ void append_primitive(MeshData& mesh, const fg::Asset& asset, const fg::Primitiv
         mesh.vertices.push_back({p, solid});
     });
     std::span<Vec3> normals;
-    if (load_normals) {
+    if (options.load_normals) {
         const auto normal = primitive.findAttribute("NORMAL");
         if (normal != primitive.attributes.end()) {
             const auto& accessor = at(asset.accessors, normal->accessorIndex, "invalid normal accessor");
@@ -281,13 +378,14 @@ void append_primitive(MeshData& mesh, const fg::Asset& asset, const fg::Primitiv
             fail("invalid COLOR_0 accessor");
         }
         check_accessor(asset, colors);
-        const auto apply_color = [&](const auto& value, std::size_t index) {
-            mesh.vertices[base + index].color = vertex_color(value);
-        };
         if (colors.type == fg::AccessorType::Vec3) {
-            fg::iterateAccessorWithIndex<fg::math::fvec3>(asset, colors, apply_color);
+            fg::iterateAccessorWithIndex<fg::math::fvec3>(asset, colors, [&](const auto& value, std::size_t index) {
+                mesh.vertices[base + index].color = vertex_color(value, 1.0f);
+            });
         } else {
-            fg::iterateAccessorWithIndex<fg::math::fvec4>(asset, colors, apply_color);
+            fg::iterateAccessorWithIndex<fg::math::fvec4>(asset, colors, [&](const auto& value, std::size_t index) {
+                mesh.vertices[base + index].color = vertex_color(value, value[3]);
+            });
         }
     }
 
@@ -321,8 +419,12 @@ void append_primitive(MeshData& mesh, const fg::Asset& asset, const fg::Primitiv
     } else {
         for (std::uint32_t i = 0; i < positions.count; ++i) append_index(i);
     }
-    if (load_normals && (normals.empty() || std::ranges::find(normals, Vec3{}) != normals.end())) {
+    if (options.load_normals && (normals.empty() || std::ranges::find(normals, Vec3{}) != normals.end())) {
         add_flat_normals(mesh, base, first_index);
+    }
+    if (options.load_textures) {
+        range.index_count = mesh.indices.size() - first_index;
+        mesh.draw_ranges.push_back(range);
     }
 }
 
@@ -352,6 +454,7 @@ MeshData flatten(const fg::Asset& asset, const GltfOptions& options) {
     // Traverse first so joint matrices are available even for later sibling nodes.
     std::vector<JointMatrices> palettes(asset.skins.size());
     MeshData result;
+    std::vector<std::optional<std::size_t>> texture_indices(asset.textures.size());
     const float limit = std::numeric_limits<float>::infinity();
     result.bounds = {{limit, limit, limit}, {-limit, -limit, -limit}};
     for (auto index : mesh_nodes) {
@@ -365,10 +468,11 @@ MeshData flatten(const fg::Asset& asset, const GltfOptions& options) {
             skin = &palette;
         }
         for (const auto& primitive : mesh.primitives) {
-            append_primitive(result, asset, primitive, transforms[index], skin, options.load_normals);
+            append_primitive(result, asset, primitive, transforms[index], skin, options, texture_indices);
         }
     }
     if (result.indices.empty()) fail("scene contains no triangle geometry");
+    if (options.load_textures) batch_materials(result);
     return result;
 }
 } // namespace
@@ -382,8 +486,11 @@ MeshData load_gltf(const char* path, const GltfOptions& options) {
         fg::Parser parser(fg::Extensions::KHR_materials_unlit);
         using enum fg::Category;
         constexpr auto categories = Buffers | BufferViews | Accessors | Materials | Meshes | Skins | Nodes | Scenes;
+        const auto parse_options = options.load_textures
+            ? fg::Options::LoadExternalBuffers | fg::Options::LoadExternalImages : fg::Options::LoadExternalBuffers;
+        const auto selected = options.load_textures ? categories | Images | Textures | Samplers : categories;
         auto asset = parser.loadGltf(data.get(), std::filesystem::absolute(file).parent_path(),
-                                     fg::Options::LoadExternalBuffers, categories);
+                                     parse_options, selected);
         check(asset.error());
         return flatten(asset.get(), options);
     } catch (const std::runtime_error& error) {

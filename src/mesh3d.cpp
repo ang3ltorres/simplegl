@@ -1,4 +1,5 @@
 #include <simplegl/mesh3d.hpp>
+#include "image_backend.h"
 #include "normal3d.hpp"
 #include "render_access.hpp"
 
@@ -21,8 +22,13 @@ layout(location = 0) in vec3 position;
 layout(location = 1) in vec4 color;
 uniform mat4 mvp;
 uniform vec3 tint;
+layout(location = 3) in vec2 texcoord;
+out highp vec2 uv;
+out mediump float opacity;
 out mediump vec3 vertex_color;
 void main() {
+    uv = texcoord;
+    opacity = color.a;
     gl_Position = mvp * vec4(position, 1.0);
     vertex_color = color.rgb * tint;
 }
@@ -40,8 +46,13 @@ uniform vec3 eye;
 uniform vec3 toward_light;
 uniform vec3 light_color;
 uniform vec4 phong; // Ambient, diffuse, specular, shininess.
+layout(location = 3) in vec2 texcoord;
+out highp vec2 uv;
+out mediump float opacity;
 out mediump vec3 vertex_color;
 void main() {
+    uv = texcoord;
+    opacity = color.a;
     gl_Position = mvp * vec4(position, 1.0);
     vec3 world = (model * vec4(position, 1.0)).xyz;
     vec3 n = normalize(normal_transform * normal);
@@ -63,9 +74,16 @@ void main() {
 constexpr const char* fragment_shader = R"glsl(#version 300 es
 precision mediump float;
 in mediump vec3 vertex_color;
+in mediump float opacity;
+in highp vec2 uv;
+uniform sampler2D base_image;
+uniform bool textured;
+uniform float alpha_cutoff;
 out vec4 output_color;
 void main() {
-    output_color = vec4(vertex_color, 1.0);
+    vec4 texel = textured ? texture(base_image, uv) : vec4(1.0);
+    if (alpha_cutoff >= 0.0 && texel.a * opacity < alpha_cutoff) discard;
+    output_color = vec4(vertex_color * texel.rgb, 1.0);
 }
 )glsl";
 
@@ -79,18 +97,45 @@ void check_gl(const char* operation) {
         throw std::runtime_error(std::string(operation) + ": GL error " + std::to_string(error));
     }
 }
+void upload_texture(GLuint& id, const MeshTexture& texture, GLint maximum) {
+    if (texture.image.empty() || texture.image.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        throw std::invalid_argument("invalid encoded mesh texture size");
+    }
+    const auto size = static_cast<int>(texture.image.size());
+    int width = 0, height = 0;
+    if (!simplegl_image_info_memory(texture.image.data(), size, &width, &height) ||
+        width <= 0 || height <= 0 || width > maximum || height > maximum) {
+        throw std::runtime_error("invalid mesh texture dimensions or image format");
+    }
+    const std::unique_ptr<unsigned char, decltype(&simplegl_image_free)> pixels(
+        simplegl_image_load_rgba_memory(texture.image.data(), size, &width, &height), simplegl_image_free);
+    if (!pixels) throw std::runtime_error("could not decode mesh texture");
+    glGenTextures(1, &id);
+    glBindTexture(GL_TEXTURE_2D, id);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels.get());
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, static_cast<GLint>(texture.wrap_s));
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, static_cast<GLint>(texture.wrap_t));
+    const auto min_filter = static_cast<GLint>(texture.min_filter);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, min_filter);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, static_cast<GLint>(texture.mag_filter));
+    if (min_filter >= GL_NEAREST_MIPMAP_NEAREST) glGenerateMipmap(GL_TEXTURE_2D);
+    check_gl("uploading mesh texture");
+}
+
 }
 
 namespace detail {
 struct Renderer3DState {
     struct LitProgram {
         GLuint id{};
-        GLint mvp{}, model{}, normal{}, tint{}, eye{}, direction{}, color{}, phong{};
+        GLint mvp{}, model{}, normal{}, tint{}, eye{}, direction{}, color{}, phong{}, textured{}, cutoff{};
     };
     std::shared_ptr<Device> device;
     GLuint program{};
     GLint mvp_uniform{};
-    GLint tint_uniform{};
+    GLint tint_uniform{}, textured_uniform{}, cutoff_uniform{};
     LitProgram lit;
 
     void init_lit() {
@@ -104,6 +149,8 @@ struct Renderer3DState {
         lit.direction = glGetUniformLocation(lit.id, "toward_light");
         lit.color = glGetUniformLocation(lit.id, "light_color");
         lit.phong = glGetUniformLocation(lit.id, "phong");
+        lit.textured = glGetUniformLocation(lit.id, "textured");
+        lit.cutoff = glGetUniformLocation(lit.id, "alpha_cutoff");
     }
 
     ~Renderer3DState() {
@@ -119,6 +166,9 @@ struct Mesh3DState {
     GLuint vertices{};
     GLuint indices{};
     GLuint normals{};
+    GLuint uv{};
+    std::vector<GLuint> textures;
+    std::vector<MeshDrawRange> ranges;
     GLsizei index_count{};
     GLenum index_type{GL_UNSIGNED_INT};
     std::size_t bytes{};
@@ -128,6 +178,8 @@ struct Mesh3DState {
             glDeleteBuffers(1, &vertices);
             glDeleteBuffers(1, &indices);
             glDeleteBuffers(1, &normals);
+            glDeleteBuffers(1, &uv);
+            for (const GLuint id : textures) glDeleteTextures(1, &id);
         }
     }
 };
@@ -149,6 +201,8 @@ Renderer3D::Renderer3D(Renderer& renderer) : state_(std::make_unique<detail::Ren
     state_->program = detail::RenderAccess::compile_program(vertex_shader, fragment_shader);
     state_->mvp_uniform = glGetUniformLocation(state_->program, "mvp");
     state_->tint_uniform = glGetUniformLocation(state_->program, "tint");
+    state_->textured_uniform = glGetUniformLocation(state_->program, "textured");
+    state_->cutoff_uniform = glGetUniformLocation(state_->program, "alpha_cutoff");
     check_gl("initializing 3D renderer");
 }
 Renderer3D::~Renderer3D() = default;
@@ -167,6 +221,25 @@ Mesh3D Renderer3D::create_mesh(const MeshData& data) {
     for (auto index : data.indices) {
         if (index >= data.vertices.size()) throw std::invalid_argument("mesh index is out of bounds");
         max_index = std::max(max_index, index);
+    }
+    if (!data.texture_coordinates.empty() &&
+        (data.texture_coordinates.size() != data.vertices.size() ||
+         !std::ranges::all_of(data.texture_coordinates, [](Vec2 uv) {
+             return std::isfinite(uv.x) && std::isfinite(uv.y);
+         }))) {
+        throw std::invalid_argument("mesh texture coordinates must match the vertices and be finite");
+    }
+    std::size_t covered = 0;
+    for (const auto& range : data.draw_ranges) {
+        if (range.first_index != covered || range.index_count == 0 || range.index_count % 3 != 0 ||
+            range.index_count > data.indices.size() - covered || !std::isfinite(range.alpha_cutoff) ||
+            (range.texture && (*range.texture >= data.textures.size() || data.texture_coordinates.empty()))) {
+            throw std::invalid_argument("invalid mesh draw range");
+        }
+        covered += range.index_count;
+    }
+    if (!data.draw_ranges.empty() && covered != data.indices.size()) {
+        throw std::invalid_argument("mesh draw ranges must cover the index buffer");
     }
     // Signed normalized bytes give the retro lighting path four extra bytes
     // per vertex. Positions and colors keep their existing 16-byte stride.
@@ -227,6 +300,25 @@ Mesh3D Renderer3D::create_mesh(const MeshData& data) {
         glEnableVertexAttribArray(2);
         glVertexAttribPointer(2, 3, GL_BYTE, GL_TRUE, sizeof(PackedNormal), nullptr);
     }
+    if (!data.texture_coordinates.empty()) {
+        const auto bytes = data.texture_coordinates.size() * sizeof(Vec2);
+        mesh->bytes += bytes;
+        glGenBuffers(1, &mesh->uv);
+        glBindBuffer(GL_ARRAY_BUFFER, mesh->uv);
+        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(bytes), data.texture_coordinates.data(), GL_STATIC_DRAW);
+        glEnableVertexAttribArray(3);
+        glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, sizeof(Vec2), nullptr);
+    }
+    mesh->ranges = data.draw_ranges;
+    mesh->textures.resize(data.textures.size());
+    if (!data.textures.empty()) {
+        GLint maximum_texture_size = 0;
+        glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maximum_texture_size);
+        glActiveTexture(GL_TEXTURE0);
+        for (std::size_t i = 0; i < data.textures.size(); ++i) {
+            upload_texture(mesh->textures[i], data.textures[i], maximum_texture_size);
+        }
+    }
     check_gl("uploading static 3D mesh");
     return Mesh3D(std::move(mesh));
 }
@@ -252,10 +344,26 @@ void Renderer3D::prepare_draw(const Mesh3D& mesh, const Mat4& mvp, bool cull_bac
     } else glDisable(GL_CULL_FACE);
 }
 
-void Renderer3D::submit_draw(const Mesh3D& mesh) {
-    glBindVertexArray(mesh.state_->vao);
-    glDrawElements(GL_TRIANGLES, mesh.state_->index_count, mesh.state_->index_type, nullptr);
-    detail::RenderAccess::record_triangles(state_->device, mesh.triangle_count());
+void Renderer3D::submit_draw(const Mesh3D& mesh, int textured_uniform, int cutoff_uniform) {
+    const auto& data = *mesh.state_;
+    glBindVertexArray(data.vao);
+    if (data.ranges.empty()) {
+        glUniform1i(textured_uniform, 0);
+        glUniform1f(cutoff_uniform, -1);
+        glDrawElements(GL_TRIANGLES, data.index_count, data.index_type, nullptr);
+        detail::RenderAccess::record_triangles(state_->device, mesh.triangle_count());
+        return;
+    }
+    glActiveTexture(GL_TEXTURE0);
+    const std::size_t stride = data.index_type == GL_UNSIGNED_SHORT ? sizeof(std::uint16_t) : sizeof(std::uint32_t);
+    for (const auto& range : data.ranges) {
+        glUniform1i(textured_uniform, range.texture.has_value());
+        glUniform1f(cutoff_uniform, range.alpha_cutoff);
+        if (range.texture) glBindTexture(GL_TEXTURE_2D, data.textures[*range.texture]);
+        const auto offset = reinterpret_cast<const void*>(range.first_index * stride);
+        glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(range.index_count), data.index_type, offset);
+        detail::RenderAccess::record_triangles(state_->device, range.index_count / 3);
+    }
 }
 
 void Renderer3D::draw(const Mesh3D& mesh, const Mat4& mvp, Color tint, bool cull_back_faces) {
@@ -263,7 +371,7 @@ void Renderer3D::draw(const Mesh3D& mesh, const Mat4& mvp, Color tint, bool cull
     glUseProgram(state_->program);
     glUniformMatrix4fv(state_->mvp_uniform, 1, GL_FALSE, mvp.values.data());
     upload_color(state_->tint_uniform, tint);
-    submit_draw(mesh);
+    submit_draw(mesh, state_->textured_uniform, state_->cutoff_uniform);
 }
 
 void Renderer3D::draw_lit(const Mesh3D& mesh, const Mat4& model, const Mat4& view_projection,
@@ -294,7 +402,7 @@ void Renderer3D::draw_lit(const Mesh3D& mesh, const Mat4& model, const Mat4& vie
     glUniform3f(lit.direction, direction.x, direction.y, direction.z);
     upload_color(lit.color, light.light_color);
     glUniform4f(lit.phong, light.ambient, light.diffuse, light.specular, light.shininess);
-    submit_draw(mesh);
+    submit_draw(mesh, lit.textured, lit.cutoff);
 }
 
 } // namespace simplegl

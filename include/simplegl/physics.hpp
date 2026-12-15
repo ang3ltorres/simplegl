@@ -22,15 +22,16 @@ struct TrainingCourse {
 
 struct PhysicsPose {
     Vec3 feet;
-    Vec3 lift_center;
+    Vec3 lift_center; // Zero in a world created without a training course.
 };
 
-// A Y-up world with a static triangle mesh, a walking capsule, and a kinematic lift.
+// A Y-up world with a static triangle mesh and a walking capsule.
 // The world owns its colliders and can outlive the source mesh and course.
 class PhysicsWorld {
 public:
     static constexpr unsigned ticks_per_second = 60;
 
+    PhysicsWorld(const MeshData& map, Vec3 spawn);
     PhysicsWorld(const MeshData& map, const TrainingCourse& course, Vec3 spawn);
     ~PhysicsWorld();
     PhysicsWorld(const PhysicsWorld&) = delete;
@@ -47,6 +48,7 @@ public:
     [[nodiscard]] Mat4 box_transform(std::size_t box, float interpolation) const;
 
 private:
+    PhysicsWorld(const MeshData& map, Vec3 spawn, const TrainingCourse* course);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

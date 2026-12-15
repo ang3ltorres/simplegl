@@ -148,13 +148,14 @@ struct PhysicsWorld::Impl
     JPH::CharacterVirtual::ExtendedUpdateSettings movement;
     Vec3 lift_bottom;
     Vec3 spawn;
+    float respawn_y{};
     unsigned lift_tick{};
     PhysicsPose previous;
     PhysicsPose current;
     std::vector<DynamicBox> boxes;
 
-    Impl(const MeshData& map, const TrainingCourse& course, Vec3 feet) :
-        lift_bottom(course.lift_bottom), spawn(feet), previous{feet, lift_bottom}, current(previous)
+    Impl(const MeshData& map, Vec3 feet, const TrainingCourse* course) :
+        lift_bottom(course ? course->lift_bottom : Vec3{}), spawn(feet), previous{feet, lift_bottom}, current(previous)
     {
         broad_layers.MapObjectToBroadPhaseLayer(terrain_layer, JPH::BroadPhaseLayer(0));
         broad_layers.MapObjectToBroadPhaseLayer(moving_layer, JPH::BroadPhaseLayer(1));
@@ -163,10 +164,15 @@ struct PhysicsWorld::Impl
         broad_filter.emplace(broad_layers, layer_count, collision_pairs, layer_count);
         system.Init(32, 1, 64, 64, broad_layers, *broad_filter, collision_pairs);
 
-        add_body(map_shape(map), {}, JPH::EMotionType::Static, terrain_layer);
-        add_body(ramp_shape(course), {}, JPH::EMotionType::Static, terrain_layer);
-        const JPH::ShapeRefC lift_shape = new JPH::BoxShape(to_jolt(course.lift_half_extent), 0.0f);
-        lift = add_body(lift_shape, lift_bottom, JPH::EMotionType::Kinematic, moving_layer);
+        const auto terrain = map_shape(map);
+        const float floor = course ? spawn.y : std::min(spawn.y, terrain->GetLocalBounds().mMin.GetY());
+        respawn_y = floor - 5.0f;
+        add_body(terrain, {}, JPH::EMotionType::Static, terrain_layer);
+        if (course) {
+            add_body(ramp_shape(*course), {}, JPH::EMotionType::Static, terrain_layer);
+            const JPH::ShapeRefC lift_shape = new JPH::BoxShape(to_jolt(course->lift_half_extent), 0.0f);
+            lift = add_body(lift_shape, lift_bottom, JPH::EMotionType::Kinematic, moving_layer);
+        }
         system.OptimizeBroadPhase();
 
         constexpr float radius = 0.30f;
@@ -202,13 +208,16 @@ struct PhysicsWorld::Impl
     void step(Vec3 walk_velocity, bool jump_requested)
     {
         previous = current;
-        lift_tick = (lift_tick + 1) % lift_cycle_ticks;
-        const float time = static_cast<float>(lift_tick) * tick_seconds;
-        // Wait at the bottom, ease up, wait at the top, then ease down.
-        const float progress = std::clamp(std::min(time - 7.0f, 14.0f - time) / 2.5f, 0.0f, 1.0f);
-        const float rise = lift_travel * progress * progress * (3.0f - 2.0f * progress);
         auto& bodies = system.GetBodyInterface();
-        bodies.MoveKinematic(lift, to_jolt(lift_bottom + Vec3{0, rise, 0}), JPH::Quat::sIdentity(), tick_seconds);
+        const bool has_lift = !lift.IsInvalid();
+        if (has_lift) {
+            lift_tick = (lift_tick + 1) % lift_cycle_ticks;
+            const float time = static_cast<float>(lift_tick) * tick_seconds;
+            // Wait at the bottom, ease up, wait at the top, then ease down.
+            const float progress = std::clamp(std::min(time - 7.0f, 14.0f - time) / 2.5f, 0.0f, 1.0f);
+            const float rise = lift_travel * progress * progress * (3.0f - 2.0f * progress);
+            bodies.MoveKinematic(lift, to_jolt(lift_bottom + Vec3{0, rise, 0}), JPH::Quat::sIdentity(), tick_seconds);
+        }
 
         // Use the contact point's velocity so the rider follows the lift.
         character->UpdateGroundVelocity();
@@ -228,12 +237,13 @@ struct PhysicsWorld::Impl
             throw std::runtime_error("physics step exceeded its contact or body-pair limits");
         }
 
-        current = {from_jolt(character->GetPosition()), from_jolt(bodies.GetPosition(lift))};
+        current.feet = from_jolt(character->GetPosition());
+        if (has_lift) current.lift_center = from_jolt(bodies.GetPosition(lift));
         for (auto& box : boxes) {
             box.previous = box.current;
             bodies.GetPositionAndRotation(box.body, box.current.center, box.current.rotation);
         }
-        if (current.feet.y < spawn.y - 5.0f)
+        if (current.feet.y < respawn_y)
         {
             character->SetPosition(to_jolt(spawn));
             character->SetLinearVelocity(JPH::Vec3::sZero());
@@ -243,15 +253,25 @@ struct PhysicsWorld::Impl
     }
 };
 
-PhysicsWorld::PhysicsWorld(const MeshData& map, const TrainingCourse& course, Vec3 spawn)
+PhysicsWorld::PhysicsWorld(const MeshData& map, Vec3 spawn) : PhysicsWorld(map, spawn, nullptr)
 {
-    if (!detail::finite(spawn) || !std::ranges::all_of(course.ramp, detail::finite) ||
-        !detail::finite(course.lift_bottom) || !detail::finite(course.lift_half_extent) ||
-        course.lift_half_extent.x <= 0 || course.lift_half_extent.y <= 0 || course.lift_half_extent.z <= 0) {
+}
+
+PhysicsWorld::PhysicsWorld(const MeshData& map, const TrainingCourse& course, Vec3 spawn) :
+    PhysicsWorld(map, spawn, &course)
+{
+}
+
+PhysicsWorld::PhysicsWorld(const MeshData& map, Vec3 spawn, const TrainingCourse* course)
+{
+    if (!detail::finite(spawn)) throw std::invalid_argument("physics spawn must be finite");
+    if (course && (!std::ranges::all_of(course->ramp, detail::finite) ||
+        !detail::finite(course->lift_bottom) || !detail::finite(course->lift_half_extent) ||
+        course->lift_half_extent.x <= 0 || course->lift_half_extent.y <= 0 || course->lift_half_extent.z <= 0)) {
         throw std::invalid_argument("physics course needs finite coordinates and positive lift dimensions");
     }
     static const JoltRuntime runtime;
-    impl_ = std::make_unique<Impl>(map, course, spawn);
+    impl_ = std::make_unique<Impl>(map, spawn, course);
 }
 
 PhysicsWorld::~PhysicsWorld() = default;

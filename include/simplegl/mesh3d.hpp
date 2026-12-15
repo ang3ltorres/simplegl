@@ -10,21 +10,47 @@ namespace simplegl {
 
 struct Vertex3D {
     Vec3 position;
-    Color color{}; // Opaque RGB; mesh drawing ignores alpha.
+    Color color{}; // Alpha is used by cutout materials.
 };
 static_assert(sizeof(Vertex3D) == 16);
 
 struct Bounds3D { Vec3 min; Vec3 max; };
+
+// Values match the glTF sampler enums.
+enum class MeshWrap : int { repeat = 10497, clamp = 33071, mirror = 33648 };
+enum class MeshFilter : int {
+    nearest = 9728, linear = 9729, nearest_mipmap_nearest = 9984,
+    linear_mipmap_nearest = 9985, nearest_mipmap_linear = 9986, linear_mipmap_linear = 9987
+};
+
+struct MeshTexture {
+    std::vector<std::byte> image; // Encoded image, decoded when the mesh is uploaded.
+    MeshWrap wrap_s{MeshWrap::repeat};
+    MeshWrap wrap_t{MeshWrap::repeat};
+    MeshFilter min_filter{MeshFilter::linear_mipmap_linear};
+    MeshFilter mag_filter{MeshFilter::linear};
+};
+
+struct MeshDrawRange {
+    std::size_t first_index{};
+    std::size_t index_count{};
+    std::optional<std::size_t> texture;
+    float alpha_cutoff{-1}; // A negative value selects opaque drawing.
+};
 
 struct MeshData {
     std::vector<Vertex3D> vertices;
     std::vector<std::uint32_t> indices; // Triangles, three indices per face.
     Bounds3D bounds{};
     std::vector<Vec3> normals{}; // Optional, one per vertex for lit drawing.
+    std::vector<Vec2> texture_coordinates{};
+    std::vector<MeshTexture> textures{};
+    std::vector<MeshDrawRange> draw_ranges{};
 };
 
 struct GltfOptions {
     bool load_normals{false}; // Load authored normals or generate flat face normals.
+    bool load_textures{false}; // Base-color textures and opaque or cutout materials.
 };
 
 // Load a glTF 2.0 scene from .gltf or .glb. Bake node transforms and the default
@@ -87,7 +113,7 @@ public:
 
 private:
     void prepare_draw(const Mesh3D& mesh, const Mat4& mvp, bool cull_back_faces, bool mirrored);
-    void submit_draw(const Mesh3D& mesh);
+    void submit_draw(const Mesh3D& mesh, int textured_uniform, int cutoff_uniform);
     std::unique_ptr<detail::Renderer3DState> state_;
 };
 
