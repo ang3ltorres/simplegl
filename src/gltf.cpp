@@ -5,13 +5,16 @@
 #include <fastgltf/tools.hpp>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <limits>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 
 namespace simplegl {
@@ -242,6 +245,7 @@ void batch_materials(MeshData& mesh) {
         }
     }
     ranges.erase(write, ranges.end());
+    if (ranges.size() < ranges.capacity() / 2) ranges.shrink_to_fit();
 }
 
 void add_flat_normals(MeshData& mesh, std::size_t base, std::size_t first_index) {
@@ -274,9 +278,43 @@ void add_flat_normals(MeshData& mesh, std::size_t base, std::size_t first_index)
     }
 }
 
-void append_primitive(MeshData& mesh, const fg::Asset& asset, const fg::Primitive& primitive,
-                      const fg::math::nmat4x4& world, const JointMatrices* skin, const GltfOptions& options,
-                      std::vector<std::optional<std::size_t>>& texture_indices) {
+// Dense float attributes already have the native representation on little-endian
+// targets. Copy each vector without assuming alignment or aliasing glTF bytes.
+template<class Vector>
+void visit_vectors(const fg::Asset& asset, const fg::Accessor& accessor, auto visit) {
+    static_assert(std::is_trivially_copyable_v<Vector>);
+    if (std::endian::native == std::endian::little && accessor.bufferViewIndex && !accessor.sparse &&
+        accessor.componentType == fg::ComponentType::Float && !accessor.normalized &&
+        sizeof(Vector) == fg::getElementByteSize(accessor.type, accessor.componentType)) {
+        const auto view = *accessor.bufferViewIndex;
+        const auto stride = asset.bufferViews[view].byteStride.value_or(sizeof(Vector));
+        const auto bytes = fg::DefaultBufferDataAdapter{}(asset, view).subspan(accessor.byteOffset);
+        for (std::size_t i = 0; i < accessor.count; ++i) {
+            Vector value;
+            std::memcpy(&value, bytes.data() + i * stride, sizeof(value));
+            visit(value, i);
+        }
+    } else {
+        fg::iterateAccessorWithIndex<Vector>(asset, accessor, visit);
+    }
+}
+
+struct Geometry {
+    std::size_t node;
+    const fg::Primitive& primitive;
+    const fg::Accessor& positions;
+    const fg::Accessor* indices;
+};
+
+struct MeshPlan {
+    std::vector<Geometry> parts;
+    std::size_t vertex_count{};
+    std::size_t index_count{};
+    bool has_uv{};
+};
+
+void plan_primitive(MeshPlan& plan, std::size_t node, const fg::Asset& asset,
+                    const fg::Primitive& primitive, const GltfOptions& options) {
     using enum fg::PrimitiveType;
     if (primitive.type != Triangles && primitive.type != TriangleStrip && primitive.type != TriangleFan) return;
 
@@ -297,11 +335,34 @@ void append_primitive(MeshData& mesh, const fg::Asset& asset, const fg::Primitiv
     const auto count = indices ? indices->count : positions.count;
     if (count < 3 || (primitive.type == Triangles && count % 3 != 0)) fail("invalid triangle index count");
     const auto triangle_count = primitive.type == Triangles ? count / 3 : count - 2;
+    constexpr auto max_indices = static_cast<std::size_t>(std::numeric_limits<int>::max());
+    constexpr auto max_vertices = max_indices / sizeof(Vertex3D);
+    if (positions.count > max_vertices - plan.vertex_count ||
+        triangle_count > (max_indices - plan.index_count) / 3) fail("mesh exceeds GPU draw limits");
+    const bool flat = options.load_normals && primitive.findAttribute("NORMAL") == primitive.attributes.end();
+    const auto vertices = flat ? triangle_count * 3 : positions.count;
+    if (vertices > max_vertices - plan.vertex_count) fail("flat normals exceed GPU vertex limits");
+    plan.vertex_count += vertices;
+    plan.index_count += triangle_count * 3;
+    if (options.load_textures && primitive.materialIndex) {
+        const auto& material = at(asset.materials, *primitive.materialIndex, "invalid material index");
+        if (material.pbrData.baseColorTexture) plan.has_uv = true;
+    }
+    plan.parts.push_back({node, primitive, positions, indices});
+}
+
+void append_primitive(MeshData& mesh, const fg::Asset& asset, const Geometry& part,
+                      const fg::math::nmat4x4& world, const JointMatrices* skin, const GltfOptions& options,
+                      std::vector<std::optional<std::size_t>>& texture_indices) {
+    using enum fg::PrimitiveType;
+    const auto& primitive = part.primitive;
+    const auto& positions = part.positions;
+    const auto* indices = part.indices;
     const auto base = mesh.vertices.size();
     const auto first_index = mesh.indices.size();
-    constexpr auto max_indices = static_cast<std::size_t>(std::numeric_limits<int>::max());
-    if (positions.count > max_indices / sizeof(Vertex3D) - base ||
-        triangle_count > (max_indices - mesh.indices.size()) / 3) fail("mesh exceeds GPU draw limits");
+    // Invalid authored normals can also force expansion to flat triangles.
+    constexpr auto max_vertices = static_cast<std::size_t>(std::numeric_limits<int>::max()) / sizeof(Vertex3D);
+    if (positions.count > max_vertices - base) fail("mesh exceeds GPU draw limits");
 
     MeshDrawRange range{.first_index = first_index, .texture = {}};
     fg::math::nvec4 base_color(1.0f);
@@ -331,7 +392,7 @@ void append_primitive(MeshData& mesh, const fg::Asset& asset, const fg::Primitiv
                 if (!valid || uv.type != fg::AccessorType::Vec2 || uv.count != positions.count) fail("invalid texture coordinates");
                 check_accessor(asset, uv);
                 mesh.texture_coordinates.resize(base + positions.count);
-                fg::iterateAccessorWithIndex<fg::math::fvec2>(asset, uv, [&](const auto& value, std::size_t i) {
+                visit_vectors<fg::math::fvec2>(asset, uv, [&](const auto& value, std::size_t i) {
                     if (!std::isfinite(value[0]) || !std::isfinite(value[1])) fail("nonfinite texture coordinates");
                     mesh.texture_coordinates[base + i] = {value[0], value[1]};
                 });
@@ -345,11 +406,12 @@ void append_primitive(MeshData& mesh, const fg::Asset& asset, const fg::Primitiv
                          ? channel(base_color[3] * alpha) : std::uint8_t{255}};
     };
     const Color solid = vertex_color(fg::math::fvec3(1.0f), 1.0f);
-    fg::iterateAccessor<fg::math::fvec3>(asset, positions, [&](const auto& position_value) {
-        const fg::math::nvec4 local(position_value[0], position_value[1], position_value[2], 1.0f);
+    const auto x = linear_column(world, 0), y = linear_column(world, 1);
+    const auto z = linear_column(world, 2), origin = linear_column(world, 3);
+    visit_vectors<fg::math::fvec3>(asset, positions, [&](const auto& value, std::size_t) {
         // Joint matrices already include the scene transform for skinned vertices.
-        const auto p4 = skin ? local : world * local;
-        const Vec3 p{p4[0], p4[1], p4[2]};
+        const Vec3 local{value[0], value[1], value[2]};
+        const Vec3 p = skin ? local : x * local.x + y * local.y + z * local.z + origin;
         if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) fail("nonfinite mesh position");
         mesh.vertices.push_back({p, solid});
     });
@@ -365,9 +427,8 @@ void append_primitive(MeshData& mesh, const fg::Asset& asset, const fg::Primitiv
             check_accessor(asset, accessor);
             mesh.normals.resize(mesh.vertices.size());
             normals = std::span(mesh.normals).subspan(base);
-            const auto transform = detail::normal_transform(linear_column(world, 0), linear_column(world, 1),
-                                                            linear_column(world, 2));
-            fg::iterateAccessorWithIndex<fg::math::fvec3>(asset, accessor, [&](const auto& value, std::size_t i) {
+            const auto transform = detail::normal_transform(x, y, z);
+            visit_vectors<fg::math::fvec3>(asset, accessor, [&](const auto& value, std::size_t i) {
                 const Vec3 n{value[0], value[1], value[2]};
                 if (!detail::finite(n)) fail("nonfinite mesh normal");
                 normals[i] = detail::unit_normal(skin ? n : transform.apply(n));
@@ -475,7 +536,7 @@ MeshData flatten(const fg::Asset& asset, const GltfOptions& options, Mat4* root_
     }
     std::vector<bool> visited(asset.nodes.size());
     JointMatrices transforms(asset.nodes.size());
-    std::vector<std::size_t> mesh_nodes;
+    MeshPlan plan;
     while (!pending.empty()) {
         const auto [index, parent] = pending.back();
         pending.pop_back();
@@ -483,19 +544,26 @@ MeshData flatten(const fg::Asset& asset, const GltfOptions& options, Mat4* root_
         if (visited[index]) fail("scene node hierarchy must be a tree");
         visited[index] = true;
         transforms[index] = local_root == index ? parent : fg::getTransformMatrix(node, parent);
-        if (node.meshIndex) mesh_nodes.push_back(index);
+        if (node.meshIndex) {
+            const auto& mesh = at(asset.meshes, *node.meshIndex, "invalid mesh index");
+            for (const auto& primitive : mesh.primitives) plan_primitive(plan, index, asset, primitive, options);
+        }
         for (auto child : node.children) pending.push_back({child, transforms[index]});
     }
 
     // Traverse first so joint matrices are available even for later sibling nodes.
     std::vector<JointMatrices> palettes(asset.skins.size());
     MeshData result;
+    result.vertices.reserve(plan.vertex_count);
+    result.indices.reserve(plan.index_count);
+    if (options.load_normals) result.normals.reserve(plan.vertex_count);
+    if (plan.has_uv) result.texture_coordinates.reserve(plan.vertex_count);
+    if (options.load_textures) result.draw_ranges.reserve(plan.parts.size());
     std::vector<std::optional<std::size_t>> texture_indices(asset.textures.size());
     const float limit = std::numeric_limits<float>::infinity();
     result.bounds = {{limit, limit, limit}, {-limit, -limit, -limit}};
-    for (auto index : mesh_nodes) {
-        const auto& node = asset.nodes[index];
-        const auto& mesh = at(asset.meshes, *node.meshIndex, "invalid mesh index");
+    for (const auto& part : plan.parts) {
+        const auto& node = asset.nodes[part.node];
         const JointMatrices* skin = nullptr;
         if (node.skinIndex) {
             const auto& description = at(asset.skins, *node.skinIndex, "invalid skin index");
@@ -503,9 +571,7 @@ MeshData flatten(const fg::Asset& asset, const GltfOptions& options, Mat4* root_
             if (palette.empty()) palette = joint_matrices(asset, description, transforms, visited);
             skin = &palette;
         }
-        for (const auto& primitive : mesh.primitives) {
-            append_primitive(result, asset, primitive, transforms[index], skin, options, texture_indices);
-        }
+        append_primitive(result, asset, part, transforms[part.node], skin, options, texture_indices);
     }
     if (result.indices.empty()) fail("scene contains no triangle geometry");
     if (options.load_textures) batch_materials(result);

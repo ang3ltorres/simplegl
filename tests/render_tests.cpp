@@ -138,7 +138,7 @@ void batching_and_pixels(Renderer& renderer) {
     expect(renderer.stats().culled == 4, "offscreen/empty/transparent culling");
     expect(renderer.stats().rendered == 10, "visible sprite count");
     expect(renderer.stats().draw_calls == 3, "automatic batch overflow flushing");
-    expect(renderer.stats().uploaded_bytes == 440, "44-byte instance upload");
+    expect(renderer.stats().uploaded_bytes == 280, "28-byte solid instance upload");
     expect(renderer.staging_bytes() == 176, "bounded staging allocation");
     near_color(image.at(1, 1), red, "first sprite");
     near_color(image.at(55, 1), red, "sprite after two capacity boundaries");
@@ -168,6 +168,7 @@ void textures_and_order(Renderer& renderer) {
     near_color(image.at(36, 12), red, "flipped opposite corner");
     near_color(image.at(5, 25), {128, 0, 127, 255}, "painter order across texture switches");
     expect(renderer.stats().draw_calls == 3, "adjacent textures batch without sorting");
+    expect(renderer.stats().uploaded_bytes == 5 * 44, "textured batches keep full UV precision");
     renderer.end();
 
     renderer.begin();

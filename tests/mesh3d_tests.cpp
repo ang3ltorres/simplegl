@@ -249,6 +249,53 @@ void depth_and_pipeline() {
     std::puts("PASS 3D depth, clipping, 2D interop, culling, GPU storage, moves, and context lifetimes");
 }
 
+void frustum_culling() {
+    Renderer renderer(options());
+    Renderer3D scene(renderer);
+    auto data = triangle(0, red);
+    data.normals.assign(3, Vec3{0, 0, 1});
+    const auto mesh = scene.create_mesh(data);
+    const auto behind = translation({0, 0, 2});
+    expect_throw<std::logic_error>([&] { scene.draw(mesh, behind); }, "culled draws still require a frame");
+    renderer.begin();
+    renderer.fill_rect({0, 0, 2, 2}, yellow);
+    for (const auto axis : {Vec3{2, 0, 0}, Vec3{0, 2, 0}, Vec3{0, 0, 2}}) {
+        scene.draw(mesh, translation(axis));
+        scene.draw(mesh, translation(axis * -1));
+    }
+    const auto projection = perspective(1.0f, 1.0f, 0.1f, 10);
+    scene.draw_lit(mesh, behind, projection, {});
+    expect(renderer.stats().draw_calls == 0, "offscreen draws skip submission and preserve pending 2D batch");
+    scene.draw(mesh, translation({1.5f, 0, 0}));
+    expect(renderer.stats().draw_calls == 2 && renderer.stats().triangles == 1, "partially visible triangle retained");
+    renderer.end();
+
+    // The first range lies outside the view. Its cutout must not affect the visible range.
+    data.bounds = {{20, 20, 20}, {21, 21, 21}};
+    for (auto vertex : triangle(0, blue).vertices) {
+        vertex.position.x += 4;
+        data.vertices.push_back(vertex);
+    }
+    data.normals.clear();
+    data.indices = {3, 4, 5, 0, 1, 2};
+    data.draw_ranges = {{0, 3, {}, 2}, {3, 3, {}, -1}};
+    const auto split = scene.create_mesh(data);
+    renderer.begin();
+    scene.draw(split, {});
+    std::vector<Color> pixels(64 * 64);
+    renderer.read_pixels(pixels);
+    expect(renderer.stats().triangles == 1 && renderer.stats().draw_calls == 1, "cull individual material ranges");
+    color_is(pixel(pixels, 32, 32), red, "visible range uses indexed bounds and its own material");
+    auto target = renderer.create_render_texture({16, 16}, {.depth_buffer = true});
+    renderer.set_target(target);
+    renderer.clear();
+    scene.draw(split, {});
+    pixels.resize(16 * 16);
+    renderer.read_pixels(pixels);
+    color_is(pixels[8 * 16 + 8], red, "3D viewport follows target switch without intervening 2D commands");
+    renderer.end();
+}
+
 void textured_cutout() {
     Renderer renderer(options());
     Renderer3D scene(renderer);
@@ -282,6 +329,7 @@ int main() {
         math_and_loader();
         phong_gouraud();
         depth_and_pipeline();
+        frustum_culling();
         textured_cutout();
     } catch (const std::exception& error) {
         std::fprintf(stderr, "FAIL: %s\n", error.what());

@@ -286,10 +286,10 @@ does not designate a default. It accepts `.gltf` and `.glb` with embedded geomet
 or local external buffers. The importer preserves indexed triangles and
 converts triangle strips and fans to triangle lists. It bakes node transforms
 and the default pose of skins with up to four joint influences per vertex.
-The result is one static mesh with bounds. Material base-color factors multiply
-`COLOR_0` when present and are stored as opaque RGB bytes.
-Animation, morph targets, texture maps, and transparency are outside
-this renderer's scope. Lines and points are skipped.
+The importer sizes the geometry buffers from the selected scene's triangle
+primitives. Material base-color factors multiply `COLOR_0` when present.
+With `load_textures`, opaque and alpha-cutout primitives are grouped by
+texture and cutoff. Lines and points are skipped.
 
 GPU positions and colors occupy 16 bytes per vertex. Lit meshes store four
 additional bytes per vertex for packed normals.
@@ -302,8 +302,9 @@ transforms/tints instead of uploading duplicate geometry.
 `Mat4` is column-major, uses column vectors, and represents a right-handed world
 with Y up. Angles are radians; GLES clip depth is `[-1, 1]`. Matrix helpers validate
 frustums/cameras and use no heap allocation. Back-face culling is optional and
-assumes counterclockwise winding. Transparency, instancing, frustum culling, and
-mesh updates are outside this path.
+assumes counterclockwise winding. The renderer computes a bounding box for each
+material range at upload. Both lit and unlit draws skip ranges entirely outside
+the camera frustum. Frame statistics count the calls and triangles sent to GLES.
 
 For lit drawing, opt in to normals when loading glTF or supply one normal per
 vertex in a procedural `MeshData`. The importer transforms authored normals
@@ -624,18 +625,18 @@ that canvas at different scales, rotations and tints. It needs no external asset
 
 - One draw call per adjacent texture/state batch, up to the configured capacity.
   Overflow flushes automatically without dropping sprites or growing storage.
-- Each visible quad uploads **44 bytes**: a six-float affine transform, a
-  four-float UV rectangle, and four byte-sized color channels. Four strip vertices
-  are generated using `gl_VertexID`; no static quad/index buffers are needed.
+- Solid rectangles upload **28 bytes** each for a six-float affine transform
+  and four byte-sized color channels. Textured quads upload **44 bytes** each,
+  including a four-float UV rectangle. The shader generates four strip vertices
+  using `gl_VertexID`.
 - The fixed staging buffer is allocated once without initialization. At the
   default capacity of 4096, CPU instance storage is **180,224 bytes (176 KiB)**.
   Normal draws and state changes do not allocate C++ heap storage.
 - No trigonometry for unrotated sprites. Off-view transformed bounds, zero-size
   rectangles, and alpha-zero draws with alpha/additive blending are culled before
   upload. Opaque draws retain alpha-zero pixels correctly.
-- GPU uploads orphan the stream buffer to reduce read/write synchronization.
-  Its logical capacity matches CPU staging; drivers can retain additional backing
-  allocations for in-flight work. This is not a hard bound on driver memory.
+- Each batch replaces the GPU stream buffer with its used bytes in a single
+  upload. Drivers can retain additional backing allocations for in-flight work.
 - Textures retain no CPU pixel copy and support subregion updates. A base RGBA8
   texture costs `width * height * 4` GPU bytes before driver padding/metadata.
 - Ordinary 2D windows request no depth, stencil, or multisample buffer. A depth

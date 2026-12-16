@@ -77,7 +77,7 @@ struct FrameStats {
     std::uint64_t rendered{};
     std::uint64_t draw_calls{};
     std::uint64_t uploaded_bytes{}; // Streamed 2D instance bytes; static mesh uploads are separate.
-    std::uint64_t triangles{}; // 3D triangle count; rendered remains the 2D quad count.
+    std::uint64_t triangles{}; // 3D triangles submitted after frustum culling.
 };
 
 namespace detail { struct Device; struct RenderAccess; struct RenderTextureState; }

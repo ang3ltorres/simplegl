@@ -131,8 +131,6 @@ public:
                   bool cull_back_faces = false, const std::optional<DistanceFog>& fog = std::nullopt);
 
 private:
-    void prepare_draw(const Mesh3D& mesh, const Mat4& mvp, bool cull_back_faces, bool mirrored);
-    void submit_draw(const Mesh3D& mesh, int textured_uniform, int cutoff_uniform);
     std::unique_ptr<detail::Renderer3DState> state_;
 };
 

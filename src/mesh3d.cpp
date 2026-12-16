@@ -136,6 +136,60 @@ void upload_texture(GLuint& id, const MeshTexture& texture, GLint maximum) {
     check_gl("uploading mesh texture");
 }
 
+// Extract the six GLES clip planes in mesh space. A range can be skipped
+// only when its entire box lies outside the same plane.
+struct Frustum {
+    struct Plane { Vec3 normal; float offset; };
+    std::array<Plane, 6> planes;
+    float tolerance{};
+
+    explicit Frustum(const Mat4& mvp) {
+        const auto& m = mvp.values;
+        float largest = 0;
+        for (const float value : m) {
+            if (!std::isfinite(value)) throw std::invalid_argument("model/view/projection matrix must be finite");
+            largest = std::max(largest, std::abs(value));
+        }
+        // Allow for rounding in both the GPU matrix product and plane extraction.
+        tolerance = largest * (32 * std::numeric_limits<float>::epsilon());
+        const Vec3 w{m[3], m[7], m[11]};
+        for (std::size_t i = 0; i < 3; ++i) {
+            const Vec3 row{m[i], m[i + 4], m[i + 8]};
+            planes[2 * i] = {w + row, m[15] + m[i + 12]};
+            planes[2 * i + 1] = {w - row, m[15] - m[i + 12]};
+        }
+    }
+
+    struct Box {
+        Vec3 center;
+        Vec3 extent;
+        float scale;
+    };
+
+    bool visible(const Box& box) const noexcept {
+        const float margin = tolerance * box.scale;
+        for (const auto& [normal, offset] : planes) {
+            const Vec3 absolute{std::abs(normal.x), std::abs(normal.y), std::abs(normal.z)};
+            if (dot(normal, box.center) + offset + dot(absolute, box.extent) < -margin) return false;
+        }
+        return true;
+    }
+};
+
+Frustum::Box range_bounds(const MeshData& data, std::span<const std::uint32_t> indices) {
+    // Procedural meshes need not set MeshData::bounds. Use the actual indexed
+    // positions so unused vertices cannot inflate a material's bounds.
+    Vec3 low = data.vertices[indices.front()].position;
+    Vec3 high = low;
+    for (const auto index : indices) {
+        const auto p = data.vertices[index].position;
+        low = {std::min(low.x, p.x), std::min(low.y, p.y), std::min(low.z, p.z)};
+        high = {std::max(high.x, p.x), std::max(high.y, p.y), std::max(high.z, p.z)};
+    }
+    const float scale = std::max({1.0f, std::abs(low.x), std::abs(low.y), std::abs(low.z),
+                                std::abs(high.x), std::abs(high.y), std::abs(high.z)});
+    return {low * 0.5f + high * 0.5f, high * 0.5f - low * 0.5f, scale};
+}
 }
 
 namespace detail {
@@ -150,6 +204,9 @@ struct Renderer3DState {
     GLint mvp_uniform{};
     GLint tint_uniform{}, textured_uniform{}, cutoff_uniform{};
     LitProgram lit;
+
+    void submit(const Mesh3DState* mesh, const Mat4& mvp, bool cull, bool mirrored,
+                GLint textured_location, GLint cutoff_location, auto setup);
 
     void init_lit() {
         if (lit.id) return;
@@ -181,6 +238,7 @@ struct Mesh3DState {
         GLsizei index_count;
         GLuint texture;
         float alpha_cutoff;
+        Frustum::Box bounds;
     };
     std::shared_ptr<Device> device;
     GLuint vao{};
@@ -189,6 +247,7 @@ struct Mesh3DState {
     GLuint normals{};
     GLuint uv{};
     std::vector<GLuint> textures;
+    DrawRange single{};
     std::vector<DrawRange> ranges;
     GLsizei index_count{};
     GLenum index_type{GL_UNSIGNED_INT};
@@ -339,60 +398,52 @@ Mesh3D Renderer3D::create_mesh(const MeshData& data) {
             upload_texture(mesh->textures[i], data.textures[i], maximum_texture_size);
         }
     }
-    mesh->ranges.reserve(data.draw_ranges.size());
-    for (const auto& range : data.draw_ranges) {
-        mesh->ranges.push_back({range.first_index * index_size, static_cast<GLsizei>(range.index_count),
-                                range.texture ? mesh->textures[*range.texture] : 0u, range.alpha_cutoff});
+    if (data.draw_ranges.empty()) {
+        mesh->single = {0, mesh->index_count, 0, -1, range_bounds(data, data.indices)};
+    } else {
+        if (data.draw_ranges.size() > 1) mesh->ranges.resize(data.draw_ranges.size());
+        auto* ranges = mesh->ranges.empty() ? &mesh->single : mesh->ranges.data();
+        for (const auto& range : data.draw_ranges) {
+            const auto indices = std::span(data.indices).subspan(range.first_index, range.index_count);
+            *ranges++ = {range.first_index * index_size, static_cast<GLsizei>(range.index_count),
+                         range.texture ? mesh->textures[*range.texture] : 0u, range.alpha_cutoff,
+                         range_bounds(data, indices)};
+        }
     }
     check_gl("uploading static 3D mesh");
     return Mesh3D(std::move(mesh));
 }
 
-void Renderer3D::prepare_draw(const Mesh3D& mesh, const Mat4& mvp, bool cull_back_faces, bool mirrored) {
-    if (!mesh.state_ || mesh.state_->device != state_->device) {
+void detail::Renderer3DState::submit(const Mesh3DState* mesh, const Mat4& mvp, bool cull, bool mirrored,
+                                     GLint textured_location, GLint cutoff_location, auto setup) {
+    if (!mesh || mesh->device != device) {
         throw std::invalid_argument("3D mesh is empty or belongs to another graphics context");
     }
-    if (!std::ranges::all_of(mvp.values, [](float value) { return std::isfinite(value); })) {
-        throw std::invalid_argument("model/view/projection matrix must be finite");
-    }
-    const Size frame = detail::RenderAccess::prepare_3d(state_->device);
-    glViewport(0, 0, frame.width, frame.height);
-    glDisable(GL_SCISSOR_TEST);
-    glDisable(GL_BLEND);
-    glEnable(GL_DEPTH_TEST);
-    glDepthFunc(GL_LESS);
-    glDepthMask(GL_TRUE);
-    if (cull_back_faces) {
-        glEnable(GL_CULL_FACE);
-        glCullFace(GL_BACK);
-        glFrontFace(mirrored ? GL_CW : GL_CCW);
-    } else glDisable(GL_CULL_FACE);
-}
+    const Frustum frustum(mvp);
+    const auto ranges = mesh->ranges.empty() ? std::span(&mesh->single, 1) : std::span(mesh->ranges);
+    const auto visible = [&](const auto& range) { return frustum.visible(range.bounds); };
+    auto first = std::ranges::find_if(ranges, visible);
+    RenderAccess::prepare_3d(device, first != ranges.end(), cull, mirrored);
+    if (first == ranges.end()) return;
 
-void Renderer3D::submit_draw(const Mesh3D& mesh, int textured_uniform, int cutoff_uniform) {
-    const auto& data = *mesh.state_;
-    glBindVertexArray(data.vao);
-    if (data.ranges.empty()) {
-        glUniform1i(textured_uniform, 0);
-        glUniform1f(cutoff_uniform, -1);
-        glDrawElements(GL_TRIANGLES, data.index_count, data.index_type, nullptr);
-        detail::RenderAccess::record_triangles(state_->device, mesh.triangle_count());
-        return;
-    }
-    bool textured = data.ranges.front().texture != 0;
-    float cutoff = data.ranges.front().alpha_cutoff;
-    glUniform1i(textured_uniform, textured);
-    glUniform1f(cutoff_uniform, cutoff);
+    setup();
+    glBindVertexArray(mesh->vao);
+    bool textured = first->texture != 0;
+    float cutoff = first->alpha_cutoff;
+    glUniform1i(textured_location, textured);
+    glUniform1f(cutoff_location, cutoff);
     GLuint bound_texture = 0;
-    for (const auto& range : data.ranges) {
+    for (auto it = first; it != ranges.end(); ++it) {
+        const auto& range = *it;
+        if (it != first && !visible(range)) continue;
         const bool uses_texture = range.texture != 0;
         if (uses_texture != textured) {
             textured = uses_texture;
-            glUniform1i(textured_uniform, textured);
+            glUniform1i(textured_location, textured);
         }
         if (range.alpha_cutoff != cutoff) {
             cutoff = range.alpha_cutoff;
-            glUniform1f(cutoff_uniform, cutoff);
+            glUniform1f(cutoff_location, cutoff);
         }
         if (uses_texture && bound_texture != range.texture) {
             if (bound_texture == 0) glActiveTexture(GL_TEXTURE0);
@@ -400,17 +451,18 @@ void Renderer3D::submit_draw(const Mesh3D& mesh, int textured_uniform, int cutof
             glBindTexture(GL_TEXTURE_2D, bound_texture);
         }
         const auto offset = reinterpret_cast<const void*>(range.index_offset);
-        glDrawElements(GL_TRIANGLES, range.index_count, data.index_type, offset);
-        detail::RenderAccess::record_triangles(state_->device, static_cast<std::size_t>(range.index_count) / 3);
+        glDrawElements(GL_TRIANGLES, range.index_count, mesh->index_type, offset);
+        RenderAccess::record_triangles(device, static_cast<std::size_t>(range.index_count) / 3);
     }
 }
 
 void Renderer3D::draw(const Mesh3D& mesh, const Mat4& mvp, Color tint, bool cull_back_faces) {
-    prepare_draw(mesh, mvp, cull_back_faces, false);
-    glUseProgram(state_->program);
-    glUniformMatrix4fv(state_->mvp_uniform, 1, GL_FALSE, mvp.values.data());
-    upload_color(state_->tint_uniform, tint);
-    submit_draw(mesh, state_->textured_uniform, state_->cutoff_uniform);
+    state_->submit(mesh.state_.get(), mvp, cull_back_faces, false,
+                   state_->textured_uniform, state_->cutoff_uniform, [&] {
+        glUseProgram(state_->program);
+        glUniformMatrix4fv(state_->mvp_uniform, 1, GL_FALSE, mvp.values.data());
+        upload_color(state_->tint_uniform, tint);
+    });
 }
 
 void Renderer3D::draw_lit(const Mesh3D& mesh, const Mat4& model, const Mat4& view_projection,
@@ -435,24 +487,24 @@ void Renderer3D::draw_lit(const Mesh3D& mesh, const Mat4& model, const Mat4& vie
         throw std::invalid_argument("fog requires finite distances with 0 <= start < end");
     }
     const Mat4 mvp = view_projection * model;
-    prepare_draw(mesh, mvp, cull_back_faces, normal.mirrored);
     const auto& lit = state_->lit;
-    glUseProgram(lit.id);
-    glUniformMatrix4fv(lit.mvp, 1, GL_FALSE, mvp.values.data());
-    glUniformMatrix4fv(lit.model, 1, GL_FALSE, model.values.data());
-    glUniformMatrix3fv(lit.normal, 1, GL_FALSE, normal.matrix.data());
-    upload_color(lit.tint, tint);
-    glUniform3f(lit.eye, eye.x, eye.y, eye.z);
-    glUniform3f(lit.direction, direction.x, direction.y, direction.z);
-    upload_color(lit.color, light.light_color);
-    glUniform4f(lit.phong, light.ambient, light.diffuse, light.specular, light.shininess);
-    if (fog) {
-        glUniform2f(lit.fog_range, fog->start_distance, fog->end_distance);
-        upload_color(lit.fog_color, fog->color);
-    } else {
-        glUniform2f(lit.fog_range, 0.0f, 0.0f);
-    }
-    submit_draw(mesh, lit.textured, lit.cutoff);
+    state_->submit(mesh.state_.get(), mvp, cull_back_faces, normal.mirrored, lit.textured, lit.cutoff, [&] {
+        glUseProgram(lit.id);
+        glUniformMatrix4fv(lit.mvp, 1, GL_FALSE, mvp.values.data());
+        glUniformMatrix4fv(lit.model, 1, GL_FALSE, model.values.data());
+        glUniformMatrix3fv(lit.normal, 1, GL_FALSE, normal.matrix.data());
+        upload_color(lit.tint, tint);
+        glUniform3f(lit.eye, eye.x, eye.y, eye.z);
+        glUniform3f(lit.direction, direction.x, direction.y, direction.z);
+        upload_color(lit.color, light.light_color);
+        glUniform4f(lit.phong, light.ambient, light.diffuse, light.specular, light.shininess);
+        if (fog) {
+            glUniform2f(lit.fog_range, fog->start_distance, fog->end_distance);
+            upload_color(lit.fog_color, fog->color);
+        } else {
+            glUniform2f(lit.fog_range, 0.0f, 0.0f);
+        }
+    });
 }
 
 } // namespace simplegl

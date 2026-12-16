@@ -9,6 +9,7 @@
 #include <array>
 #include <cassert>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -34,13 +35,14 @@ void require_main_thread() {
     }
 }
 
-void validate_rect(Rect rect, bool allow_empty = true) {
-    if (!std::isfinite(rect.x) || !std::isfinite(rect.y) || !std::isfinite(rect.width) ||
-        !std::isfinite(rect.height) || !std::isfinite(rect.x + rect.width) ||
-        !std::isfinite(rect.y + rect.height) || rect.width < 0 || rect.height < 0 ||
+Vec2 validate_rect(Rect rect, bool allow_empty = true) {
+    // A finite sum also guarantees both operands were finite.
+    const Vec2 end{rect.x + rect.width, rect.y + rect.height};
+    if (!std::isfinite(end.x) || !std::isfinite(end.y) || rect.width < 0 || rect.height < 0 ||
         (!allow_empty && (rect.width == 0 || rect.height == 0))) {
         throw std::invalid_argument("rectangle must be finite with nonnegative dimensions");
     }
+    return end;
 }
 
 std::size_t pixel_count(Size size) {
@@ -89,16 +91,16 @@ precision mediump float;
 in highp vec2 texture_uv;
 in mediump vec4 tint;
 uniform sampler2D image;
-uniform bool image_premultiplied;
+uniform int image_kind; // 0 straight alpha, 1 premultiplied, 2 solid
 uniform bool output_premultiplied;
 out vec4 output_color;
 void main() {
-    vec4 sample_color = texture(image, texture_uv);
+    vec4 sample_color = image_kind == 2 ? vec4(1.0) : texture(image, texture_uv);
     // Offscreen compositing keeps associated (premultiplied) RGB, avoiding
     // dark edges when transparent layers are sampled, filtered and tinted.
-    if (image_premultiplied && !output_premultiplied) {
+    if (image_kind == 1 && !output_premultiplied) {
         sample_color.rgb = sample_color.a > 0.0 ? sample_color.rgb / sample_color.a : vec3(0.0);
-    } else if (!image_premultiplied && output_premultiplied) {
+    } else if (image_kind == 0 && output_premultiplied) {
         sample_color.rgb *= sample_color.a;
     }
     output_color = sample_color * tint;
@@ -154,16 +156,16 @@ GLuint create_program(const char* vertex_text = vertex_source, const char* fragm
 // An affine 2D transform takes six floats instead of a sixteen-float mat4.
 // Color is normalized RGBA8. No alignment padding is sent to the GPU.
 struct Instance {
-    // These storage-only aggregates deliberately have no default initializers:
-    // make_unique_for_overwrite can leave the unused batch memory untouched.
     struct Pair { float x; float y; };
     struct UV { float x; float y; float width; float height; };
     Pair axis_x;
     Pair axis_y;
     Pair translation;
-    UV uv;
     std::array<std::uint8_t, 4> tint;
+    UV uv; // Omitted for solid batches.
 };
+constexpr std::size_t solid_stride = offsetof(Instance, uv);
+static_assert(solid_stride == 28);
 static_assert(std::is_standard_layout_v<Instance>);
 static_assert(std::is_trivially_copyable_v<Instance>);
 static_assert(std::is_trivially_default_constructible_v<Instance>);
@@ -186,10 +188,10 @@ struct Device {
     bool video_initialized{};
     GLuint program{};
     GLuint vao{};
+    GLuint solid_vao{};
     GLuint instance_buffer{};
-    GLuint white_texture{};
     GLint view_uniform{-1};
-    GLint image_premultiplied_uniform{-1};
+    GLint image_kind_uniform{-1};
     GLint output_premultiplied_uniform{-1};
     GLint max_texture_size{};
     const char* gpu{};
@@ -198,12 +200,14 @@ struct Device {
     bool vsync{};
     bool depth_enabled{};
     bool pipeline_3d{};
+    bool culling{};
+    bool clockwise{};
     RenderTextureState* target{}; // Non-owning; target destruction safely detaches.
 
-    std::unique_ptr<Instance[]> instances;
+    std::unique_ptr<std::byte[]> instances;
     std::size_t capacity{};
     std::size_t count{};
-    GLuint batch_texture{};
+    GLuint batch_texture{}; // Zero denotes a batch of solid rectangles.
     bool batch_premultiplied{};
     FrameStats frame_stats{};
     bool frame_active{};
@@ -218,10 +222,12 @@ struct Device {
 
     // Flush before calling; binding and default-view changes do not allocate.
     void bind_target(RenderTextureState* next) noexcept {
+        const auto previous_size = target_size();
         target = next;
         glBindFramebuffer(GL_FRAMEBUFFER, target_framebuffer());
+        const Size size = target_size();
+        if (pipeline_3d && size != previous_size) glViewport(0, 0, size.width, size.height);
         if (!custom_view) {
-            const Size size = target_size();
             view = {0, 0, static_cast<float>(size.width), static_cast<float>(size.height)};
         }
     }
@@ -247,9 +253,9 @@ struct Device {
         assert(SDL_IsMainThread());
         // Partially initialized Devices use the same cleanup path on failure.
         if (context && SDL_GL_MakeCurrent(window, context)) {
-            glDeleteTextures(1, &white_texture);
             glDeleteBuffers(1, &instance_buffer);
             glDeleteVertexArrays(1, &vao);
+            glDeleteVertexArrays(1, &solid_vao);
             glDeleteProgram(program);
         }
         if (context) {
@@ -300,7 +306,7 @@ struct Device {
         }
         // Allocate once, without zero-filling data that submit() will overwrite.
         capacity = options.batch_capacity;
-        instances = std::make_unique_for_overwrite<Instance[]>(capacity);
+        instances = std::make_unique_for_overwrite<std::byte[]>(capacity * sizeof(Instance));
 
         SDL_SetHint(SDL_HINT_VIDEO_FORCE_EGL, "1");
         if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
@@ -357,39 +363,32 @@ struct Device {
 
         program = create_program();
         view_uniform = glGetUniformLocation(program, "view_transform");
-        image_premultiplied_uniform = glGetUniformLocation(program, "image_premultiplied");
+        image_kind_uniform = glGetUniformLocation(program, "image_kind");
         output_premultiplied_uniform = glGetUniformLocation(program, "output_premultiplied");
         glUseProgram(program);
         glUniform1i(glGetUniformLocation(program, "image"), 0);
 
-        glGenVertexArrays(1, &vao);
-        glBindVertexArray(vao);
         glGenBuffers(1, &instance_buffer);
         glBindBuffer(GL_ARRAY_BUFFER, instance_buffer);
-        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(capacity * sizeof(Instance)), nullptr,
-                     GL_STREAM_DRAW);
-        const auto attribute_pointer = [](GLuint index, GLint components, GLenum type, GLboolean normalized,
-                                          std::size_t offset) {
-            glEnableVertexAttribArray(index);
-            glVertexAttribPointer(index, components, type, normalized, sizeof(Instance),
-                                  reinterpret_cast<const void*>(offset));
-            glVertexAttribDivisor(index, 1);
+        const auto configure_batch = [](GLuint& array, GLsizei stride) {
+            glGenVertexArrays(1, &array);
+            glBindVertexArray(array);
+            const auto attribute_pointer = [stride](GLuint index, GLint components, GLenum type,
+                                                    GLboolean normalized, std::size_t offset) {
+                glEnableVertexAttribArray(index);
+                glVertexAttribPointer(index, components, type, normalized, stride,
+                                      reinterpret_cast<const void*>(offset));
+                glVertexAttribDivisor(index, 1);
+            };
+            attribute_pointer(0, 2, GL_FLOAT, GL_FALSE, offsetof(Instance, axis_x));
+            attribute_pointer(1, 2, GL_FLOAT, GL_FALSE, offsetof(Instance, axis_y));
+            attribute_pointer(2, 2, GL_FLOAT, GL_FALSE, offsetof(Instance, translation));
+            if (stride == sizeof(Instance)) attribute_pointer(3, 4, GL_FLOAT, GL_FALSE, offsetof(Instance, uv));
+            attribute_pointer(4, 4, GL_UNSIGNED_BYTE, GL_TRUE, offsetof(Instance, tint));
         };
-        attribute_pointer(0, 2, GL_FLOAT, GL_FALSE, offsetof(Instance, axis_x));
-        attribute_pointer(1, 2, GL_FLOAT, GL_FALSE, offsetof(Instance, axis_y));
-        attribute_pointer(2, 2, GL_FLOAT, GL_FALSE, offsetof(Instance, translation));
-        attribute_pointer(3, 4, GL_FLOAT, GL_FALSE, offsetof(Instance, uv));
-        attribute_pointer(4, 4, GL_UNSIGNED_BYTE, GL_TRUE, offsetof(Instance, tint));
+        configure_batch(vao, sizeof(Instance));
+        configure_batch(solid_vao, solid_stride);
 
-        // Solid rectangles share the sprite shader and batching implementation.
-        glGenTextures(1, &white_texture);
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, white_texture);
-        constexpr Color white{};
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, &white);
-        set_texture_filter(Filter::nearest);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         check_gl("initializing renderer");
     }
 
@@ -424,11 +423,12 @@ struct Device {
         }
 
         glUseProgram(program);
-        glBindVertexArray(vao);
+        const bool solid = batch_texture == 0;
+        glBindVertexArray(solid ? solid_vao : vao);
         glBindBuffer(GL_ARRAY_BUFFER, instance_buffer);
         const Size size = target_size();
         glViewport(0, 0, size.width, size.height);
-        glUniform1i(image_premultiplied_uniform, batch_premultiplied ? 1 : 0);
+        glUniform1i(image_kind_uniform, solid ? 2 : static_cast<GLint>(batch_premultiplied));
         glUniform1i(output_premultiplied_uniform, (target || blend != Blend::opaque) ? 1 : 0);
         const float sx = 2.0f / view.width;
         const float sy = -2.0f / view.height;
@@ -448,12 +448,10 @@ struct Device {
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, batch_texture);
 
-        // Orphan storage so queued GPU reads need not stall this CPU upload.
-        // This is an ES 3.0 path; no persistent mapping or desktop-only features.
-        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(capacity * sizeof(Instance)), nullptr,
-                     GL_STREAM_DRAW);
-        const auto bytes = count * sizeof(Instance);
-        glBufferSubData(GL_ARRAY_BUFFER, 0, static_cast<GLsizeiptr>(bytes), instances.get());
+        // Replace the store and upload in one call. Small HUD batches only
+        // request the bytes in use, even with a large configured capacity.
+        const auto bytes = count * (solid ? solid_stride : sizeof(Instance));
+        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(bytes), instances.get(), GL_STREAM_DRAW);
         glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, static_cast<GLsizei>(count));
         ++frame_stats.draw_calls;
         frame_stats.rendered += count;
@@ -468,30 +466,32 @@ struct Device {
         }
     }
 
-    void submit(GLuint texture, Rect uv, Rect destination, const DrawOptions& options, bool premultiplied = false) {
+    void submit(GLuint texture, Rect uv, Rect destination, Color tint, const DrawOptions& options,
+                bool premultiplied = false) {
         require_frame();
         if (target && target->image.id_ == texture) {
             throw std::logic_error("cannot sample the active render texture; switch targets first");
         }
-        validate_rect(destination);
+        const Vec2 end = validate_rect(destination);
         if (!std::isfinite(options.rotation) || !std::isfinite(options.origin.x) ||
             !std::isfinite(options.origin.y)) {
             throw std::invalid_argument("rotation and origin must be finite");
         }
         ++frame_stats.submitted;
         if (destination.width == 0 || destination.height == 0 ||
-            (options.tint.a == 0 && blend != Blend::opaque)) {
+            (tint.a == 0 && blend != Blend::opaque)) {
             ++frame_stats.culled;
             return;
         }
 
         Instance instance{{destination.width, 0}, {0, destination.height},
-                          {destination.x, destination.y}, {uv.x, uv.y, uv.width, uv.height},
-                          {options.tint.r, options.tint.g, options.tint.b, options.tint.a}};
+                          {destination.x, destination.y},
+                          {tint.r, tint.g, tint.b, tint.a},
+                          {uv.x, uv.y, uv.width, uv.height}};
         float left = destination.x;
         float top = destination.y;
-        float right = left + destination.width;
-        float bottom = top + destination.height;
+        float right = end.x;
+        float bottom = end.y;
         if (options.rotation != 0) {
             const float cosine = std::cos(options.rotation);
             const float sine = std::sin(options.rotation);
@@ -515,20 +515,27 @@ struct Device {
             ++frame_stats.culled;
             return;
         }
-        if (options.flip_x) {
-            instance.uv.x += instance.uv.width;
-            instance.uv.width = -instance.uv.width;
-        }
-        if (options.flip_y) {
-            instance.uv.y += instance.uv.height;
-            instance.uv.height = -instance.uv.height;
-        }
         if (count == capacity || (count != 0 && batch_texture != texture)) {
             flush();
         }
-        batch_texture = texture;
-        batch_premultiplied = premultiplied;
-        instances[count++] = instance;
+        if (count == 0) {
+            batch_texture = texture;
+            batch_premultiplied = premultiplied;
+        }
+        if (texture == 0) {
+            std::memcpy(instances.get() + count * solid_stride, &instance, solid_stride);
+        } else {
+            if (options.flip_x) {
+                instance.uv.x += instance.uv.width;
+                instance.uv.width = -instance.uv.width;
+            }
+            if (options.flip_y) {
+                instance.uv.y += instance.uv.height;
+                instance.uv.height = -instance.uv.height;
+            }
+            std::memcpy(instances.get() + count * sizeof(Instance), &instance, sizeof(Instance));
+        }
+        ++count;
     }
 };
 
@@ -551,13 +558,33 @@ bool RenderAccess::make_current_noexcept(const std::shared_ptr<Device>& device) 
     assert(SDL_IsMainThread());
     return SDL_GL_GetCurrentContext() == device->context || SDL_GL_MakeCurrent(device->window, device->context);
 }
-Size RenderAccess::prepare_3d(const std::shared_ptr<Device>& device) {
+void RenderAccess::prepare_3d(const std::shared_ptr<Device>& device, bool visible, bool cull, bool mirrored) {
     device->require_frame();
     if (!device->target_has_depth()) throw std::logic_error("3D drawing requires a target with depth_buffer=true");
+    if (!visible) return;
     device->make_current();
     device->flush_current(); // Preserve earlier 2D draws before switching pipelines.
-    device->pipeline_3d = true;
-    return device->target_size();
+    if (!device->pipeline_3d) {
+        const auto size = device->target_size();
+        glViewport(0, 0, size.width, size.height);
+        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_BLEND);
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_LESS);
+        glDepthMask(GL_TRUE);
+        // Both begin() and the 2D pipeline disable face culling.
+        device->culling = false;
+        device->pipeline_3d = true;
+    }
+    if (device->culling != cull) {
+        if (cull) glEnable(GL_CULL_FACE);
+        else glDisable(GL_CULL_FACE);
+        device->culling = cull;
+    }
+    if (cull && device->clockwise != mirrored) {
+        glFrontFace(mirrored ? GL_CW : GL_CCW);
+        device->clockwise = mirrored;
+    }
 }
 void RenderAccess::record_triangles(const std::shared_ptr<Device>& device, std::size_t count) noexcept {
     ++device->frame_stats.draw_calls;
@@ -810,16 +837,16 @@ void Renderer::draw(const Texture& texture, Rect destination, const DrawOptions&
         throw std::invalid_argument("texture is empty or belongs to another renderer");
     }
     const Rect uv = texture.render_texture_ ? Rect{0, 1, 1, -1} : Rect{0, 0, 1, 1};
-    device_->submit(texture.id_, uv, destination, options, texture.render_texture_);
+    device_->submit(texture.id_, uv, destination, options.tint, options, texture.render_texture_);
 }
 
 void Renderer::draw_region(const Texture& texture, Rect source, Rect destination, const DrawOptions& options) {
     if (texture.device_.get() != device_.get() || !texture) {
         throw std::invalid_argument("texture is empty or belongs to another renderer");
     }
-    validate_rect(source, false);
-    if (source.x < 0 || source.y < 0 || source.x + source.width > static_cast<float>(texture.size_.width) ||
-        source.y + source.height > static_cast<float>(texture.size_.height)) {
+    const auto end = validate_rect(source, false);
+    if (source.x < 0 || source.y < 0 || end.x > static_cast<float>(texture.size_.width) ||
+        end.y > static_cast<float>(texture.size_.height)) {
         throw std::invalid_argument("source rectangle must fit inside the texture");
     }
     const Vec2 inverse = texture.inverse_size_;
@@ -829,13 +856,11 @@ void Renderer::draw_region(const Texture& texture, Rect source, Rect destination
         uv.y = 1.0f - uv.y;
         uv.height = -uv.height;
     }
-    device_->submit(texture.id_, uv, destination, options, texture.render_texture_);
+    device_->submit(texture.id_, uv, destination, options.tint, options, texture.render_texture_);
 }
 
 void Renderer::fill_rect(Rect destination, Color color, const DrawOptions& options) {
-    DrawOptions colored = options;
-    colored.tint = color;
-    device_->submit(device_->white_texture, {0, 0, 1, 1}, destination, colored);
+    device_->submit(0, {}, destination, color, options);
 }
 
 void Renderer::set_view(Rect world) {
@@ -901,6 +926,7 @@ void read_image(Size size, std::span<Color> destination, bool premultiplied) {
     }
     if (premultiplied) {
         for (Color& pixel : destination) {
+            if (pixel.a == 255) continue;
             const auto straight = [alpha = pixel.a](std::uint8_t value) -> std::uint8_t {
                 return alpha == 0 ? 0 : static_cast<std::uint8_t>(std::min(255u,
                     (static_cast<unsigned>(value) * 255u + alpha / 2u) / alpha));
