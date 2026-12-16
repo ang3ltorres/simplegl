@@ -4,6 +4,7 @@
 #include <simplegl/math3d.hpp>
 
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -81,6 +82,13 @@ struct PhongLighting {
     float shininess{16.0f};
 };
 
+// Blend lit surfaces into a solid color by radial distance from the eye.
+struct DistanceFog {
+    Color color{};
+    float start_distance{};
+    float end_distance{};
+};
+
 namespace detail { struct Mesh3DState; struct Renderer3DState; }
 
 class Mesh3D final {
@@ -120,7 +128,7 @@ public:
     // Requires uploaded normals and an invertible affine model transform.
     void draw_lit(const Mesh3D& mesh, const Mat4& model, const Mat4& view_projection,
                   Vec3 eye, const PhongLighting& light = {}, Color tint = {},
-                  bool cull_back_faces = false);
+                  bool cull_back_faces = false, const std::optional<DistanceFog>& fog = std::nullopt);
 
 private:
     void prepare_draw(const Mesh3D& mesh, const Mat4& mvp, bool cull_back_faces, bool mirrored);

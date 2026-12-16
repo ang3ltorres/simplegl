@@ -24,10 +24,12 @@ uniform mat4 mvp;
 uniform vec3 tint;
 layout(location = 3) in vec2 texcoord;
 out highp vec2 uv;
+out highp vec3 eye_offset;
 out mediump float opacity;
 out mediump vec3 vertex_color;
 void main() {
     uv = texcoord;
+    eye_offset = vec3(0.0);
     opacity = color.a;
     gl_Position = mvp * vec4(position, 1.0);
     vertex_color = color.rgb * tint;
@@ -48,6 +50,7 @@ uniform vec3 light_color;
 uniform vec4 phong; // Ambient, diffuse, specular, shininess.
 layout(location = 3) in vec2 texcoord;
 out highp vec2 uv;
+out highp vec3 eye_offset;
 out mediump float opacity;
 out mediump vec3 vertex_color;
 void main() {
@@ -57,6 +60,7 @@ void main() {
     vec3 world = (model * vec4(position, 1.0)).xyz;
     vec3 n = normalize(normal_transform * normal);
     vec3 to_eye = eye - world;
+    eye_offset = to_eye;
     vec3 view = to_eye * inversesqrt(max(dot(to_eye, to_eye), 1e-16));
     float facing = dot(n, toward_light);
     float diffuse = max(facing, 0.0);
@@ -76,14 +80,22 @@ precision mediump float;
 in mediump vec3 vertex_color;
 in mediump float opacity;
 in highp vec2 uv;
+in highp vec3 eye_offset;
 uniform sampler2D base_image;
 uniform bool textured;
 uniform float alpha_cutoff;
+uniform highp vec2 fog_range;
+uniform vec3 fog_color;
 out vec4 output_color;
 void main() {
     vec4 texel = textured ? texture(base_image, uv) : vec4(1.0);
     if (alpha_cutoff >= 0.0 && texel.a * opacity < alpha_cutoff) discard;
-    output_color = vec4(vertex_color * texel.rgb, 1.0);
+    vec3 color = vertex_color * texel.rgb;
+    if (fog_range.y > 0.0) {
+        highp float fog = smoothstep(fog_range.x, fog_range.y, length(eye_offset));
+        color = mix(color, fog_color, fog);
+    }
+    output_color = vec4(color, 1.0);
 }
 )glsl";
 
@@ -131,6 +143,7 @@ struct Renderer3DState {
     struct LitProgram {
         GLuint id{};
         GLint mvp{}, model{}, normal{}, tint{}, eye{}, direction{}, color{}, phong{}, textured{}, cutoff{};
+        GLint fog_range{}, fog_color{};
     };
     std::shared_ptr<Device> device;
     GLuint program{};
@@ -151,6 +164,8 @@ struct Renderer3DState {
         lit.phong = glGetUniformLocation(lit.id, "phong");
         lit.textured = glGetUniformLocation(lit.id, "textured");
         lit.cutoff = glGetUniformLocation(lit.id, "alpha_cutoff");
+        lit.fog_range = glGetUniformLocation(lit.id, "fog_range");
+        lit.fog_color = glGetUniformLocation(lit.id, "fog_color");
     }
 
     ~Renderer3DState() {
@@ -375,7 +390,8 @@ void Renderer3D::draw(const Mesh3D& mesh, const Mat4& mvp, Color tint, bool cull
 }
 
 void Renderer3D::draw_lit(const Mesh3D& mesh, const Mat4& model, const Mat4& view_projection,
-                          Vec3 eye, const PhongLighting& light, Color tint, bool cull_back_faces) {
+                          Vec3 eye, const PhongLighting& light, Color tint, bool cull_back_faces,
+                          const std::optional<DistanceFog>& fog) {
     if (!mesh.state_ || !mesh.state_->normals) throw std::invalid_argument("lit drawing requires mesh normals");
     const auto& m = model.values;
     if (m[3] != 0 || m[7] != 0 || m[11] != 0 || m[15] != 1) {
@@ -390,6 +406,10 @@ void Renderer3D::draw_lit(const Mesh3D& mesh, const Mat4& model, const Mat4& vie
         !std::isfinite(light.shininess) || light.shininess <= 0) {
         throw std::invalid_argument("invalid Phong lighting parameters");
     }
+    if (fog && (!std::isfinite(fog->start_distance) || !std::isfinite(fog->end_distance) ||
+                fog->start_distance < 0.0f || fog->end_distance <= fog->start_distance)) {
+        throw std::invalid_argument("fog requires finite distances with 0 <= start < end");
+    }
     const Mat4 mvp = view_projection * model;
     prepare_draw(mesh, mvp, cull_back_faces, normal.mirrored);
     const auto& lit = state_->lit;
@@ -402,6 +422,12 @@ void Renderer3D::draw_lit(const Mesh3D& mesh, const Mat4& model, const Mat4& vie
     glUniform3f(lit.direction, direction.x, direction.y, direction.z);
     upload_color(lit.color, light.light_color);
     glUniform4f(lit.phong, light.ambient, light.diffuse, light.specular, light.shininess);
+    if (fog) {
+        glUniform2f(lit.fog_range, fog->start_distance, fog->end_distance);
+        upload_color(lit.fog_color, fog->color);
+    } else {
+        glUniform2f(lit.fog_range, 0.0f, 0.0f);
+    }
     submit_draw(mesh, lit.textured, lit.cutoff);
 }
 
