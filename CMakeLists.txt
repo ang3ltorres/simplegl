@@ -19,6 +19,7 @@ option(SIMPLEGL_BUILD_AUDIO "Build WAV, Ogg Vorbis, and MP3 playback using minia
 option(SIMPLEGL_BUILD_TEXT "Build TrueType text rendering using FreeType" ON)
 option(SIMPLEGL_BUILD_3D "Build 3D rendering and glTF loading" ON)
 option(SIMPLEGL_BUILD_PHYSICS "Build Jolt physics support into the core library" ON)
+option(SIMPLEGL_BUILD_NETWORK "Build ENet UDP networking support" ON)
 
 set(simplegl_need_text ${SIMPLEGL_BUILD_TEXT})
 if(SIMPLEGL_BUILD_EXAMPLES AND SIMPLEGL_BUILD_3D)
@@ -108,6 +109,19 @@ if(SIMPLEGL_BUILD_AUDIO)
     # Upstream C implementation is compiled once; keep its warnings separate
     # from the strict warning policy used for our own C++ wrapper.
     set_source_files_properties(src/miniaudio_backend.c PROPERTIES COMPILE_OPTIONS -w)
+endif()
+
+if(SIMPLEGL_BUILD_NETWORK)
+    add_library(simplegl_network STATIC src/network.cpp)
+    add_library(simplegl::network ALIAS simplegl_network)
+    set_target_properties(simplegl_network PROPERTIES EXPORT_NAME network)
+    target_compile_features(simplegl_network PUBLIC cxx_std_20)
+    target_include_directories(simplegl_network PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<INSTALL_INTERFACE:include>)
+    target_include_directories(simplegl_network SYSTEM PRIVATE ${simplegl_enet_SOURCE_DIR}/include)
+    target_link_libraries(simplegl_network PRIVATE enet)
+    simplegl_configure(simplegl_network)
 endif()
 
 if(SIMPLEGL_BUILD_EXAMPLES)
@@ -225,6 +239,10 @@ endif()
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 install(TARGETS simplegl EXPORT simpleglTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+if(SIMPLEGL_BUILD_NETWORK)
+    install(TARGETS simplegl_network enet EXPORT simpleglTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+    install(FILES ${simplegl_enet_SOURCE_DIR}/LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/simplegl/enet)
+endif()
 if(SIMPLEGL_BUILD_PHYSICS)
     install(TARGETS Jolt EXPORT simpleglTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}/simplegl)
     install(FILES ${jolt_physics_SOURCE_DIR}/LICENSE

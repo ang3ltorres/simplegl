@@ -1,5 +1,16 @@
 include(FetchContent)
 
+if(SIMPLEGL_BUILD_NETWORK)
+    FetchContent_Declare(simplegl_enet
+        URL https://codeload.github.com/lsalzman/enet/tar.gz/refs/tags/v1.3.18
+        URL_HASH SHA256=28603c895f9ed24a846478180ee72c7376b39b4bb1287b73877e5eae7d96b0dd
+        TLS_VERIFY TRUE
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+        SOURCE_SUBDIR simplegl-source-only)
+    FetchContent_MakeAvailable(simplegl_enet)
+    add_subdirectory("${simplegl_enet_SOURCE_DIR}" "${simplegl_enet_BINARY_DIR}" EXCLUDE_FROM_ALL)
+endif()
+
 # Image decoding is a separate object in the core archive: applications that
 # upload only raw pixels do not pull the decoder into their executable.
 FetchContent_Declare(simplegl_stb

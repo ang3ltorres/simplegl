@@ -41,6 +41,8 @@ public:
     void step(Vec3 walk_velocity);
     // A jump request is applied for this tick when the capsule is grounded.
     void step(Vec3 walk_velocity, bool jump_requested);
+    // Move the character immediately and use these feet as its new spawn point.
+    void respawn(Vec3 feet);
     // Use 0 for the previous pose, 1 for the current pose, or a fraction between them.
     [[nodiscard]] PhysicsPose pose(float interpolation) const;
     // The returned index identifies the box for the lifetime of this world.

@@ -205,6 +205,14 @@ struct PhysicsWorld::Impl
             system.GetDefaultLayerFilter(moving_layer), {}, {}, scratch);
     }
 
+    void reset_character()
+    {
+        character->SetPosition(to_jolt(spawn));
+        character->SetLinearVelocity(JPH::Vec3::sZero());
+        refresh_contacts();
+        current.feet = previous.feet = spawn;
+    }
+
     void step(Vec3 walk_velocity, bool jump_requested)
     {
         previous = current;
@@ -248,10 +256,7 @@ struct PhysicsWorld::Impl
         }
         if (current.feet.y < respawn_y)
         {
-            character->SetPosition(to_jolt(spawn));
-            character->SetLinearVelocity(JPH::Vec3::sZero());
-            refresh_contacts();
-            current.feet = previous.feet = spawn;
+            reset_character();
         }
     }
 };
@@ -288,6 +293,13 @@ void PhysicsWorld::step(Vec3 walk_velocity, bool jump_requested)
 {
     if (!detail::finite(walk_velocity)) throw std::invalid_argument("walk velocity must be finite");
     impl_->step(walk_velocity, jump_requested);
+}
+
+void PhysicsWorld::respawn(Vec3 feet)
+{
+    if (!detail::finite(feet)) throw std::invalid_argument("physics spawn must be finite");
+    impl_->spawn = feet;
+    impl_->reset_character();
 }
 
 PhysicsPose PhysicsWorld::pose(float interpolation) const
