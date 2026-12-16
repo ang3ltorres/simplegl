@@ -176,6 +176,12 @@ struct Renderer3DState {
     }
 };
 struct Mesh3DState {
+    struct DrawRange {
+        std::uintptr_t index_offset;
+        GLsizei index_count;
+        GLuint texture;
+        float alpha_cutoff;
+    };
     std::shared_ptr<Device> device;
     GLuint vao{};
     GLuint vertices{};
@@ -183,7 +189,7 @@ struct Mesh3DState {
     GLuint normals{};
     GLuint uv{};
     std::vector<GLuint> textures;
-    std::vector<MeshDrawRange> ranges;
+    std::vector<DrawRange> ranges;
     GLsizei index_count{};
     GLenum index_type{GL_UNSIGNED_INT};
     std::size_t bytes{};
@@ -324,7 +330,6 @@ Mesh3D Renderer3D::create_mesh(const MeshData& data) {
         glEnableVertexAttribArray(3);
         glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, sizeof(Vec2), nullptr);
     }
-    mesh->ranges = data.draw_ranges;
     mesh->textures.resize(data.textures.size());
     if (!data.textures.empty()) {
         GLint maximum_texture_size = 0;
@@ -333,6 +338,11 @@ Mesh3D Renderer3D::create_mesh(const MeshData& data) {
         for (std::size_t i = 0; i < data.textures.size(); ++i) {
             upload_texture(mesh->textures[i], data.textures[i], maximum_texture_size);
         }
+    }
+    mesh->ranges.reserve(data.draw_ranges.size());
+    for (const auto& range : data.draw_ranges) {
+        mesh->ranges.push_back({range.first_index * index_size, static_cast<GLsizei>(range.index_count),
+                                range.texture ? mesh->textures[*range.texture] : 0u, range.alpha_cutoff});
     }
     check_gl("uploading static 3D mesh");
     return Mesh3D(std::move(mesh));
@@ -369,15 +379,29 @@ void Renderer3D::submit_draw(const Mesh3D& mesh, int textured_uniform, int cutof
         detail::RenderAccess::record_triangles(state_->device, mesh.triangle_count());
         return;
     }
-    glActiveTexture(GL_TEXTURE0);
-    const std::size_t stride = data.index_type == GL_UNSIGNED_SHORT ? sizeof(std::uint16_t) : sizeof(std::uint32_t);
+    bool textured = data.ranges.front().texture != 0;
+    float cutoff = data.ranges.front().alpha_cutoff;
+    glUniform1i(textured_uniform, textured);
+    glUniform1f(cutoff_uniform, cutoff);
+    GLuint bound_texture = 0;
     for (const auto& range : data.ranges) {
-        glUniform1i(textured_uniform, range.texture.has_value());
-        glUniform1f(cutoff_uniform, range.alpha_cutoff);
-        if (range.texture) glBindTexture(GL_TEXTURE_2D, data.textures[*range.texture]);
-        const auto offset = reinterpret_cast<const void*>(range.first_index * stride);
-        glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(range.index_count), data.index_type, offset);
-        detail::RenderAccess::record_triangles(state_->device, range.index_count / 3);
+        const bool uses_texture = range.texture != 0;
+        if (uses_texture != textured) {
+            textured = uses_texture;
+            glUniform1i(textured_uniform, textured);
+        }
+        if (range.alpha_cutoff != cutoff) {
+            cutoff = range.alpha_cutoff;
+            glUniform1f(cutoff_uniform, cutoff);
+        }
+        if (uses_texture && bound_texture != range.texture) {
+            if (bound_texture == 0) glActiveTexture(GL_TEXTURE0);
+            bound_texture = range.texture;
+            glBindTexture(GL_TEXTURE_2D, bound_texture);
+        }
+        const auto offset = reinterpret_cast<const void*>(range.index_offset);
+        glDrawElements(GL_TRIANGLES, range.index_count, data.index_type, offset);
+        detail::RenderAccess::record_triangles(state_->device, static_cast<std::size_t>(range.index_count) / 3);
     }
 }
 

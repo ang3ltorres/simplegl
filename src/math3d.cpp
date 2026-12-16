@@ -21,10 +21,13 @@ Vec3 normalized(Vec3 value) {
 Mat4 operator*(const Mat4& left, const Mat4& right) noexcept {
     Mat4 result{{}};
     for (std::size_t column = 0; column < 4; ++column) {
+        const auto offset = column * 4;
         for (std::size_t row = 0; row < 4; ++row) {
-            for (std::size_t index = 0; index < 4; ++index) {
-                result.values[column * 4 + row] += left.values[index * 4 + row] * right.values[column * 4 + index];
-            }
+            result.values[offset + row] =
+                left.values[row] * right.values[offset] +
+                left.values[4 + row] * right.values[offset + 1] +
+                left.values[8 + row] * right.values[offset + 2] +
+                left.values[12 + row] * right.values[offset + 3];
         }
     }
     return result;

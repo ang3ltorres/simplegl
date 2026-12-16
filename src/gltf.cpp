@@ -27,7 +27,7 @@ void check(fg::Error error) {
 }
 
 template<class Container>
-const auto& at(const Container& items, std::size_t index, std::string_view message) {
+auto& at(Container& items, std::size_t index, std::string_view message) {
     if (index >= items.size()) fail(message);
     return items[index];
 }
@@ -215,25 +215,33 @@ MeshTexture load_texture(const fg::Asset& asset, std::size_t index) {
 }
 
 void batch_materials(MeshData& mesh) {
-    auto ranges = std::move(mesh.draw_ranges);
-    mesh.draw_ranges.clear();
-    std::ranges::stable_sort(ranges, {}, [](const MeshDrawRange& range) {
+    auto& ranges = mesh.draw_ranges;
+    const auto material = [](const MeshDrawRange& range) {
         return std::pair{range.texture, range.alpha_cutoff};
-    });
-    std::vector<std::uint32_t> indices;
-    indices.reserve(mesh.indices.size());
-    for (auto range : ranges) {
-        const auto chunk = std::span(mesh.indices).subspan(range.first_index, range.index_count);
-        range.first_index = indices.size();
-        indices.insert(indices.end(), chunk.begin(), chunk.end());
-        if (!mesh.draw_ranges.empty() && mesh.draw_ranges.back().texture == range.texture &&
-            mesh.draw_ranges.back().alpha_cutoff == range.alpha_cutoff) {
-            mesh.draw_ranges.back().index_count += range.index_count;
+    };
+    // Already grouped ranges can keep the original index buffer, including
+    // single-material meshes and untextured models imported with materials.
+    if (!std::ranges::is_sorted(ranges, {}, material)) {
+        std::ranges::stable_sort(ranges, {}, material);
+        std::vector<std::uint32_t> indices;
+        indices.reserve(mesh.indices.size());
+        for (auto& range : ranges) {
+            const auto chunk = std::span(mesh.indices).subspan(range.first_index, range.index_count);
+            range.first_index = indices.size();
+            indices.insert(indices.end(), chunk.begin(), chunk.end());
+        }
+        mesh.indices.swap(indices);
+    }
+
+    auto write = ranges.begin();
+    for (const auto& range : ranges) {
+        if (write != ranges.begin() && material(*(write - 1)) == material(range)) {
+            (write - 1)->index_count += range.index_count;
         } else {
-            mesh.draw_ranges.push_back(range);
+            *write++ = range;
         }
     }
-    mesh.indices.swap(indices);
+    ranges.erase(write, ranges.end());
 }
 
 void add_flat_normals(MeshData& mesh, std::size_t base, std::size_t first_index) {
@@ -310,10 +318,11 @@ void append_primitive(MeshData& mesh, const fg::Asset& asset, const fg::Primitiv
                 auto& cached = at(texture_indices, info->textureIndex, "invalid base-color texture index");
                 if (!cached) {
                     mesh.textures.push_back(load_texture(asset, info->textureIndex));
-                    texture_indices[info->textureIndex] = mesh.textures.size() - 1;
+                    cached = mesh.textures.size() - 1;
                 }
-                range.texture = texture_indices[info->textureIndex];
-                const auto attribute = primitive.findAttribute("TEXCOORD_" + std::to_string(info->texCoordIndex));
+                range.texture = cached;
+                const auto attribute = info->texCoordIndex == 0 ? primitive.findAttribute("TEXCOORD_0")
+                    : primitive.findAttribute("TEXCOORD_" + std::to_string(info->texCoordIndex));
                 if (attribute == primitive.attributes.end()) fail("base-color texture needs texture coordinates");
                 const auto& uv = at(asset.accessors, attribute->accessorIndex, "invalid texture coordinate accessor");
                 const bool valid = uv.normalized
@@ -329,7 +338,7 @@ void append_primitive(MeshData& mesh, const fg::Asset& asset, const fg::Primitiv
             }
         }
     }
-    if (options.load_textures) mesh.texture_coordinates.resize(base + positions.count);
+    if (!mesh.texture_coordinates.empty()) mesh.texture_coordinates.resize(base + positions.count);
     const auto vertex_color = [&](const auto& rgba, float alpha) {
         return Color{channel(base_color[0] * rgba[0]), channel(base_color[1] * rgba[1]),
                      channel(base_color[2] * rgba[2]), options.load_textures
@@ -391,34 +400,43 @@ void append_primitive(MeshData& mesh, const fg::Asset& asset, const fg::Primitiv
     }
 
     const bool mirrored = !skin && fg::math::determinant(world) < 0.0f;
-    std::uint32_t first = 0, previous = 0, before_previous = 0;
-    std::size_t offset = 0;
-    const auto emit = [&](std::uint32_t a, std::uint32_t b, std::uint32_t c) {
-        if (mirrored) std::swap(b, c);
-        mesh.indices.push_back(a);
-        mesh.indices.push_back(b);
-        mesh.indices.push_back(c);
-    };
-    const auto append_index = [&](std::uint32_t local) {
+    const auto checked_index = [&](std::uint32_t local) {
         if (local >= positions.count) fail("mesh index outside POSITION accessor");
         const auto current = static_cast<std::uint32_t>(base + local);
         include_position(mesh.bounds, mesh.vertices[current].position);
-        if (offset == 0) first = current;
-        if (offset >= 2) {
-            if (primitive.type == TriangleFan) emit(first, previous, current);
-            else if (primitive.type == TriangleStrip) {
-                if (offset % 2 == 0) emit(before_previous, previous, current);
-                else emit(previous, before_previous, current);
-            } else if (offset % 3 == 2) emit(before_previous, previous, current);
-        }
-        before_previous = previous;
-        previous = current;
-        ++offset;
+        return current;
     };
-    if (indices) {
-        fg::iterateAccessor<std::uint32_t>(asset, *indices, append_index, fg::DefaultBufferDataAdapter{});
+    const auto visit_indices = [&](const auto& append) {
+        if (indices) {
+            fg::iterateAccessor<std::uint32_t>(asset, *indices, append, fg::DefaultBufferDataAdapter{});
+        } else {
+            for (std::uint32_t i = 0; i < positions.count; ++i) append(i);
+        }
+    };
+    if (primitive.type == Triangles) {
+        visit_indices([&](std::uint32_t local) { mesh.indices.push_back(checked_index(local)); });
     } else {
-        for (std::uint32_t i = 0; i < positions.count; ++i) append_index(i);
+        const bool fan = primitive.type == TriangleFan;
+        std::uint32_t first = 0, previous = 0, before_previous = 0;
+        std::size_t offset = 0;
+        visit_indices([&](std::uint32_t local) {
+            const auto current = checked_index(local);
+            if (offset == 0) first = current;
+            if (offset >= 2) {
+                const bool flip_strip = !fan && offset % 2 != 0;
+                mesh.indices.push_back(fan ? first : (flip_strip ? previous : before_previous));
+                mesh.indices.push_back(flip_strip ? before_previous : previous);
+                mesh.indices.push_back(current);
+            }
+            before_previous = previous;
+            previous = current;
+            ++offset;
+        });
+    }
+    if (mirrored) {
+        for (std::size_t i = first_index; i < mesh.indices.size(); i += 3) {
+            std::swap(mesh.indices[i + 1], mesh.indices[i + 2]);
+        }
     }
     if (options.load_normals && (normals.empty() || std::ranges::find(normals, Vec3{}) != normals.end())) {
         add_flat_normals(mesh, base, first_index);
