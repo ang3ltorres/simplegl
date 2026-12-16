@@ -36,12 +36,13 @@ void Renderer::draw(const Sprite& sprite) {
     const Texture* image = sprite.texture();
     if (!image) throw std::logic_error("sprite has no texture");
     const Size size = image->size();
-    const Rect source = sprite.region().value_or(Rect{0, 0, static_cast<float>(size.width),
-                                                     static_cast<float>(size.height)});
+    const auto region = sprite.region();
+    const Rect source = region.value_or(Rect{0, 0, static_cast<float>(size.width), static_cast<float>(size.height)});
     const Rect destination{sprite.position.x, sprite.position.y,
                            source.width * std::abs(sprite.scale.x), source.height * std::abs(sprite.scale.y)};
     const DrawOptions options{sprite.tint, sprite.rotation, sprite.origin,
                               sprite.flip_x != (sprite.scale.x < 0), sprite.flip_y != (sprite.scale.y < 0)};
-    draw_region(*image, source, destination, options);
+    if (region) draw_region(*image, source, destination, options);
+    else draw(*image, destination, options);
 }
 } // namespace simplegl

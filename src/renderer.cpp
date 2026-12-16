@@ -488,6 +488,10 @@ struct Device {
         Instance instance{{destination.width, 0}, {0, destination.height},
                           {destination.x, destination.y}, {uv.x, uv.y, uv.width, uv.height},
                           {options.tint.r, options.tint.g, options.tint.b, options.tint.a}};
+        float left = destination.x;
+        float top = destination.y;
+        float right = left + destination.width;
+        float bottom = top + destination.height;
         if (options.rotation != 0) {
             const float cosine = std::cos(options.rotation);
             const float sine = std::sin(options.rotation);
@@ -498,17 +502,13 @@ struct Device {
                     options.origin.x * instance.axis_x.x - options.origin.y * instance.axis_y.x,
                 destination.y + options.origin.y * destination.height -
                     options.origin.x * instance.axis_x.y - options.origin.y * instance.axis_y.y};
-        }
-        const float left = instance.translation.x + std::min(0.0f, instance.axis_x.x) +
-                           std::min(0.0f, instance.axis_y.x);
-        const float top = instance.translation.y + std::min(0.0f, instance.axis_x.y) +
-                          std::min(0.0f, instance.axis_y.y);
-        const float right = instance.translation.x + std::max(0.0f, instance.axis_x.x) +
-                            std::max(0.0f, instance.axis_y.x);
-        const float bottom = instance.translation.y + std::max(0.0f, instance.axis_x.y) +
-                             std::max(0.0f, instance.axis_y.y);
-        if (!std::isfinite(left) || !std::isfinite(top) || !std::isfinite(right) || !std::isfinite(bottom)) {
-            throw std::invalid_argument("transformed rectangle overflow");
+            left = instance.translation.x + std::min(0.0f, instance.axis_x.x) + std::min(0.0f, instance.axis_y.x);
+            top = instance.translation.y + std::min(0.0f, instance.axis_x.y) + std::min(0.0f, instance.axis_y.y);
+            right = instance.translation.x + std::max(0.0f, instance.axis_x.x) + std::max(0.0f, instance.axis_y.x);
+            bottom = instance.translation.y + std::max(0.0f, instance.axis_x.y) + std::max(0.0f, instance.axis_y.y);
+            if (!std::isfinite(left) || !std::isfinite(top) || !std::isfinite(right) || !std::isfinite(bottom)) {
+                throw std::invalid_argument("transformed rectangle overflow");
+            }
         }
         // Cull before uploading or changing the batch's texture.
         if (right <= view.x || bottom <= view.y || left >= view.x + view.width || top >= view.y + view.height) {
