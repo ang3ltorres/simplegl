@@ -212,12 +212,13 @@ std::uint32_t AudioEngine::sample_rate() const noexcept { return ma_engine_get_s
 
 void AudioEngine::render(std::span<float> output) {
     if (state_->device) throw std::logic_error("manual mixing requires an AudioEngine with device=false");
-    if (output.size() % channels() != 0) throw std::invalid_argument("audio output needs complete frames");
-    const std::size_t block_samples = static_cast<std::size_t>(channels()) * 256;
+    const std::size_t channel_count = channels();
+    if (output.size() % channel_count != 0) throw std::invalid_argument("audio output needs complete frames");
+    const std::size_t block_samples = channel_count * 256;
     while (!output.empty()) {
         state_->process_jobs();
         const std::size_t count = std::min(output.size(), block_samples);
-        check(ma_engine_read_pcm_frames(&state_->engine, output.data(), count / channels(), nullptr), "mixing audio");
+        check(ma_engine_read_pcm_frames(&state_->engine, output.data(), count / channel_count, nullptr), "mixing audio");
         output = output.subspan(count);
     }
     state_->process_jobs();
