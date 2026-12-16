@@ -232,7 +232,10 @@ struct PhysicsWorld::Impl
         character->ExtendedUpdate(tick_seconds, gravity, movement,
             system.GetDefaultBroadPhaseLayerFilter(moving_layer), system.GetDefaultLayerFilter(moving_layer),
             {}, {}, scratch);
-        if (system.Update(tick_seconds, 1, &scratch, &jobs) != JPH::EPhysicsUpdateError::None)
+        // CharacterVirtual advances in ExtendedUpdate. A static map has no
+        // rigid bodies to integrate until a lift or a dynamic box is present.
+        if ((has_lift || !boxes.empty()) &&
+            system.Update(tick_seconds, 1, &scratch, &jobs) != JPH::EPhysicsUpdateError::None)
         {
             throw std::runtime_error("physics step exceeded its contact or body-pair limits");
         }
