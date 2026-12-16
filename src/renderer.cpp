@@ -778,6 +778,18 @@ void Renderer::clear(Color color) {
     device_->clear_current(color);
 }
 
+void Renderer::clear_depth() {
+    device_->require_frame();
+    if (!device_->target_has_depth()) return;
+    device_->make_current();
+    device_->flush_current();
+    glDisable(GL_SCISSOR_TEST);
+    glDepthMask(GL_TRUE);
+    glClearDepthf(1.0f);
+    glClear(GL_DEPTH_BUFFER_BIT);
+    glDepthMask(device_->pipeline_3d ? GL_TRUE : GL_FALSE);
+}
+
 void Renderer::end() {
     device_->require_frame();
     device_->make_current();

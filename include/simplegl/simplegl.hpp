@@ -223,6 +223,7 @@ public:
     void set_target(RenderTexture& target);
     void reset_target(); // Select window, without clearing.
     void clear(Color color = {0, 0, 0, 0}); // Entire active color/depth buffer, ignores clip.
+    void clear_depth(); // Reset the active depth buffer while preserving color. Ignores clip.
     void end();
     void flush();
 
