@@ -10,7 +10,9 @@
 #include <Jolt/Physics/Character/CharacterVirtual.h>
 #include <Jolt/Physics/Collision/BroadPhase/BroadPhaseLayerInterfaceTable.h>
 #include <Jolt/Physics/Collision/BroadPhase/ObjectVsBroadPhaseLayerFilterTable.h>
+#include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Collision/ObjectLayerPairFilterTable.h>
+#include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
@@ -309,6 +311,17 @@ PhysicsPose PhysicsWorld::pose(float interpolation) const
     const auto& [feet, lift] = impl_->current;
     return {previous_feet + (feet - previous_feet) * interpolation,
         previous_lift + (lift - previous_lift) * interpolation};
+}
+
+std::optional<float> PhysicsWorld::cast_ray(Vec3 start, Vec3 displacement) const
+{
+    if (!detail::finite(start) || !detail::finite(displacement) || displacement == Vec3{}) {
+        throw std::invalid_argument("ray needs a finite origin and nonzero displacement");
+    }
+    const JPH::RRayCast ray{JPH::RVec3(start.x, start.y, start.z), to_jolt(displacement)};
+    JPH::RayCastResult hit;
+    if (!impl_->system.GetNarrowPhaseQuery().CastRay(ray, hit)) return std::nullopt;
+    return hit.mFraction;
 }
 
 std::size_t PhysicsWorld::add_dynamic_box(Vec3 center, Vec3 half_extent, float mass)

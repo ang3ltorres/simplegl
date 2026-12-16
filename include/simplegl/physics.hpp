@@ -5,6 +5,7 @@
 #include <array>
 #include <cstddef>
 #include <memory>
+#include <optional>
 
 namespace simplegl {
 
@@ -45,6 +46,8 @@ public:
     void respawn(Vec3 feet);
     // Use 0 for the previous pose, 1 for the current pose, or a fraction between them.
     [[nodiscard]] PhysicsPose pose(float interpolation) const;
+    // Return the fraction along displacement of the closest collision, if any.
+    [[nodiscard]] std::optional<float> cast_ray(Vec3 start, Vec3 displacement) const;
     // The returned index identifies the box for the lifetime of this world.
     [[nodiscard]] std::size_t add_dynamic_box(Vec3 center, Vec3 half_extent, float mass);
     [[nodiscard]] Mat4 box_transform(std::size_t box, float interpolation) const;
