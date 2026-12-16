@@ -12,6 +12,7 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <utility>
 
 namespace simplegl {
 namespace {
@@ -428,7 +429,7 @@ void append_primitive(MeshData& mesh, const fg::Asset& asset, const fg::Primitiv
     }
 }
 
-MeshData flatten(const fg::Asset& asset, const GltfOptions& options) {
+MeshData flatten(const fg::Asset& asset, const GltfOptions& options, Mat4* root_transform) {
     if (asset.scenes.empty()) fail("file contains no glTF scene");
     const auto& scene = at(asset.scenes, asset.defaultScene.value_or(0), "invalid glTF scene index");
     struct PendingNode {
@@ -436,7 +437,24 @@ MeshData flatten(const fg::Asset& asset, const GltfOptions& options) {
         fg::math::nmat4x4 parent;
     };
     std::vector<PendingNode> pending;
-    for (auto node : scene.nodeIndices) pending.push_back({node, fg::math::nmat4x4{}});
+    for (auto index : scene.nodeIndices) {
+        const auto& node = at(asset.nodes, index, "invalid node index");
+        if (options.root_node.empty() || std::string_view(node.name) == options.root_node) {
+            pending.push_back({index, fg::math::nmat4x4{}});
+        }
+    }
+    if (!options.root_node.empty() && pending.size() != 1) fail("expected one matching glTF scene root");
+    std::optional<std::size_t> local_root;
+    if (root_transform) {
+        local_root = pending.front().index;
+        const auto& root = asset.nodes[*local_root];
+        const auto transform = fg::getTransformMatrix(root);
+        for (std::size_t col = 0; col < 4; ++col) {
+            for (std::size_t row = 0; row < 4; ++row) {
+                root_transform->values[col * 4 + row] = transform.col(col)[row];
+            }
+        }
+    }
     std::vector<bool> visited(asset.nodes.size());
     JointMatrices transforms(asset.nodes.size());
     std::vector<std::size_t> mesh_nodes;
@@ -446,7 +464,7 @@ MeshData flatten(const fg::Asset& asset, const GltfOptions& options) {
         const auto& node = at(asset.nodes, index, "invalid node index");
         if (visited[index]) fail("scene node hierarchy must be a tree");
         visited[index] = true;
-        transforms[index] = fg::getTransformMatrix(node, parent);
+        transforms[index] = local_root == index ? parent : fg::getTransformMatrix(node, parent);
         if (node.meshIndex) mesh_nodes.push_back(index);
         for (auto child : node.children) pending.push_back({child, transforms[index]});
     }
@@ -475,9 +493,7 @@ MeshData flatten(const fg::Asset& asset, const GltfOptions& options) {
     if (options.load_textures) batch_materials(result);
     return result;
 }
-} // namespace
-
-MeshData load_gltf(const char* path, const GltfOptions& options) {
+MeshData load_mesh(const char* path, const GltfOptions& options, Mat4* root_transform) {
     if (!path || !*path) throw std::invalid_argument("glTF path must not be empty");
     try {
         const std::filesystem::path file(path);
@@ -492,9 +508,21 @@ MeshData load_gltf(const char* path, const GltfOptions& options) {
         auto asset = parser.loadGltf(data.get(), std::filesystem::absolute(file).parent_path(),
                                      parse_options, selected);
         check(asset.error());
-        return flatten(asset.get(), options);
+        return flatten(asset.get(), options, root_transform);
     } catch (const std::runtime_error& error) {
         throw std::runtime_error(std::string("loading glTF '") + path + "': " + error.what());
     }
+}
+} // namespace
+
+MeshData load_gltf(const char* path, const GltfOptions& options) {
+    return load_mesh(path, options, nullptr);
+}
+
+GltfRootMesh load_gltf_root(const char* path, const GltfOptions& options) {
+    if (options.root_node.empty()) throw std::invalid_argument("glTF root name must not be empty");
+    Mat4 transform;
+    auto mesh = load_mesh(path, options, &transform);
+    return {std::move(mesh), transform};
 }
 } // namespace simplegl

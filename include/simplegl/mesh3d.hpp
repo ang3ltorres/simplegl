@@ -4,6 +4,7 @@
 #include <simplegl/math3d.hpp>
 
 #include <memory>
+#include <string_view>
 #include <vector>
 
 namespace simplegl {
@@ -51,6 +52,7 @@ struct MeshData {
 struct GltfOptions {
     bool load_normals{false}; // Load authored normals or generate flat face normals.
     bool load_textures{false}; // Base-color textures and opaque or cutout materials.
+    std::string_view root_node{}; // Empty loads all roots. Otherwise select a named root of the default scene.
 };
 
 // Load a glTF 2.0 scene from .gltf or .glb. Bake node transforms and the default
@@ -58,6 +60,15 @@ struct GltfOptions {
 // When requested, normals are baked into the same space as the positions.
 // File and import errors throw std::runtime_error.
 [[nodiscard]] MeshData load_gltf(const char* path, const GltfOptions& options = {});
+
+struct GltfRootMesh {
+    MeshData mesh;
+    Mat4 transform;
+};
+
+// Select a named scene root via options.root_node. The mesh uses that root's local
+// coordinates, and transform places it back in the authored scene.
+[[nodiscard]] GltfRootMesh load_gltf_root(const char* path, const GltfOptions& options);
 
 // Phong reflection evaluated at vertices and interpolated across triangles.
 // Direction and camera are in world space. Direction points toward the light.
