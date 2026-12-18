@@ -204,6 +204,26 @@ const simplegl::PhysicsPose pose = world.pose(1.0f);
 
 Pass `true` as the second argument to `step` on the tick you want to request a jump.
 
+For multiple characters, create one world and queue each character's movement
+before advancing the shared simulation once per tick.
+
+```cpp
+simplegl::PhysicsWorld world(map);
+simplegl::Character player(world, {0, 0, 0});
+simplegl::Character guard(world, {4, 0, 0});
+
+// Inside the fixed update loop
+player.move({0, 0, 4});
+guard.move({-1, 0, 0});
+world.step();
+const auto position = player.feet();
+```
+
+The capsules collide with each other and ride moving platforms. Use
+`feet(interpolation)` for rendering between ticks. A character driven by
+`set_external_position()` participates in collisions at its supplied position.
+Calling `move()` or `respawn()` resumes local simulation.
+
 Use `find_package(simplegl CONFIG REQUIRED COMPONENTS physics)` to require
 physics in an installed package. CMake links the bundled Jolt archive through
 the core target. Static linking brings it into executables that use physics.

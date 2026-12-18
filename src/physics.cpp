@@ -33,7 +33,12 @@ namespace {
 
 constexpr JPH::ObjectLayer terrain_layer = 0;
 constexpr JPH::ObjectLayer moving_layer = 1;
-constexpr JPH::uint layer_count = 2;
+constexpr JPH::ObjectLayer no_ray_layer = 2;
+constexpr JPH::uint layer_count = 3;
+
+struct RayLayers final : JPH::ObjectLayerFilter {
+    bool ShouldCollide(JPH::ObjectLayer layer) const override { return layer != no_ray_layer; }
+};
 constexpr float tick_seconds = 1.0f / PhysicsWorld::ticks_per_second;
 constexpr float jump_speed = 4.5f;
 constexpr unsigned lift_cycle_ticks = 14 * PhysicsWorld::ticks_per_second;
@@ -127,6 +132,15 @@ TrainingCourse::TrainingCourse(float floor_y) :
 {
 }
 
+struct Character::State {
+    std::shared_ptr<PhysicsWorld::Impl> world;
+    JPH::Ref<JPH::CharacterVirtual> controller;
+    Vec3 spawn, previous, current;
+    Vec3 velocity{};
+    bool jump{};
+    bool external{};
+};
+
 struct PhysicsWorld::Impl
 {
     struct BoxPose {
@@ -145,29 +159,35 @@ struct PhysicsWorld::Impl
     JPH::TempAllocatorImplWithMallocFallback scratch{256 * 1024};
     JPH::JobSystemSingleThreaded jobs{JPH::cMaxPhysicsJobs};
     JPH::PhysicsSystem system;
-    JPH::Ref<JPH::CharacterVirtual> character;
+    JPH::CharacterVsCharacterCollisionSimple collisions;
+    std::vector<Character::State*> characters;
+    JPH::ShapeRefC capsule;
+    static constexpr float radius = 0.30f;
+    static constexpr float half_cylinder = 0.60f;
     JPH::BodyID lift;
     JPH::CharacterVirtual::ExtendedUpdateSettings movement;
     Vec3 lift_bottom;
-    Vec3 spawn;
     float respawn_y{};
     unsigned lift_tick{};
-    PhysicsPose previous;
-    PhysicsPose current;
+    Vec3 previous_lift, current_lift;
     std::vector<DynamicBox> boxes;
+    std::vector<JPH::BodyID> kinematic;
+    std::vector<JPH::BodyID> moving_platforms;
 
     Impl(const MeshData& map, Vec3 feet, const TrainingCourse* course) :
-        lift_bottom(course ? course->lift_bottom : Vec3{}), spawn(feet), previous{feet, lift_bottom}, current(previous)
+        lift_bottom(course ? course->lift_bottom : Vec3{}), previous_lift(lift_bottom), current_lift(lift_bottom)
     {
         broad_layers.MapObjectToBroadPhaseLayer(terrain_layer, JPH::BroadPhaseLayer(0));
         broad_layers.MapObjectToBroadPhaseLayer(moving_layer, JPH::BroadPhaseLayer(1));
+        broad_layers.MapObjectToBroadPhaseLayer(no_ray_layer, JPH::BroadPhaseLayer(1));
+        collision_pairs.EnableCollision(no_ray_layer, moving_layer);
         collision_pairs.EnableCollision(terrain_layer, moving_layer);
         collision_pairs.EnableCollision(moving_layer, moving_layer);
         broad_filter.emplace(broad_layers, layer_count, collision_pairs, layer_count);
         system.Init(32, 1, 64, 64, broad_layers, *broad_filter, collision_pairs);
 
         const auto terrain = map_shape(map);
-        const float floor = course ? spawn.y : std::min(spawn.y, terrain->GetLocalBounds().mMin.GetY());
+        const float floor = course ? feet.y : std::min(feet.y, terrain->GetLocalBounds().mMin.GetY());
         respawn_y = floor - 5.0f;
         add_body(terrain, {}, JPH::EMotionType::Static, terrain_layer);
         if (course) {
@@ -177,19 +197,9 @@ struct PhysicsWorld::Impl
         }
         system.OptimizeBroadPhase();
 
-        constexpr float radius = 0.30f;
-        constexpr float half_cylinder = 0.60f;
-        JPH::CharacterVirtualSettings settings;
-        settings.mShape = new JPH::CapsuleShape(half_cylinder, radius);
-        // The character position tracks its feet. The capsule extends upward.
-        settings.mShapeOffset = JPH::Vec3{0, half_cylinder + radius, 0};
-        settings.mSupportingVolume = JPH::Plane(JPH::Vec3::sAxisY(), -radius);
-        settings.mMaxSlopeAngle = std::numbers::pi_v<float> / 4.0f;
-        settings.mEnhancedInternalEdgeRemoval = true;
+        capsule = new JPH::CapsuleShape(half_cylinder, radius);
         movement.mStickToFloorStepDown = JPH::Vec3(0, -0.22f, 0);
         movement.mWalkStairsStepUp = JPH::Vec3(0, 0.25f, 0);
-        character = new JPH::CharacterVirtual(&settings, to_jolt(feet), JPH::Quat::sIdentity(), 0, &system);
-        refresh_contacts();
     }
 
     JPH::BodyID add_body(const JPH::Shape* shape, Vec3 position, JPH::EMotionType motion,
@@ -201,23 +211,49 @@ struct PhysicsWorld::Impl
         return id;
     }
 
-    void refresh_contacts()
+    void refresh_contacts(JPH::CharacterVirtual& character)
     {
-        character->RefreshContacts(system.GetDefaultBroadPhaseLayerFilter(moving_layer),
+        character.RefreshContacts(system.GetDefaultBroadPhaseLayerFilter(moving_layer),
             system.GetDefaultLayerFilter(moving_layer), {}, {}, scratch);
     }
 
-    void reset_character()
+    void reset_character(Character::State& actor)
     {
-        character->SetPosition(to_jolt(spawn));
-        character->SetLinearVelocity(JPH::Vec3::sZero());
-        refresh_contacts();
-        current.feet = previous.feet = spawn;
+        actor.controller->SetPosition(to_jolt(actor.spawn));
+        actor.controller->SetLinearVelocity(JPH::Vec3::sZero());
+        refresh_contacts(*actor.controller);
+        actor.current = actor.previous = actor.spawn;
+        actor.velocity = {};
+        actor.jump = actor.external = false;
     }
 
-    void step(Vec3 walk_velocity, bool jump_requested)
+    void advance(Character::State& actor)
     {
-        previous = current;
+        if (actor.external) return;
+        auto* character = actor.controller.GetPtr();
+        actor.previous = actor.current;
+        // Use ground velocity at the rider's position, including platform rotation.
+        character->UpdateGroundVelocity();
+        const auto ground_velocity = character->GetGroundVelocity();
+        const float vertical_speed = character->GetLinearVelocity().GetY();
+        const bool grounded = character->GetGroundState() == JPH::CharacterVirtual::EGroundState::OnGround &&
+            vertical_speed - ground_velocity.GetY() < 0.1f;
+        auto inherited = grounded ? ground_velocity : JPH::Vec3(0, vertical_speed, 0);
+        if (actor.jump && grounded) inherited += JPH::Vec3(0, jump_speed, 0);
+        const auto gravity = system.GetGravity();
+        character->SetLinearVelocity(to_jolt(actor.velocity) + inherited + gravity * tick_seconds);
+        character->ExtendedUpdate(tick_seconds, gravity, movement,
+            system.GetDefaultBroadPhaseLayerFilter(moving_layer), system.GetDefaultLayerFilter(moving_layer),
+            {}, {}, scratch);
+        actor.velocity = {};
+        actor.jump = false;
+        actor.current = from_jolt(character->GetPosition());
+        if (actor.current.y < respawn_y) reset_character(actor);
+    }
+
+    void step()
+    {
+        previous_lift = current_lift;
         auto& bodies = system.GetBodyInterface();
         const bool has_lift = !lift.IsInvalid();
         if (has_lift) {
@@ -229,39 +265,104 @@ struct PhysicsWorld::Impl
             bodies.MoveKinematic(lift, to_jolt(lift_bottom + Vec3{0, rise, 0}), JPH::Quat::sIdentity(), tick_seconds);
         }
 
-        // Use the contact point's velocity so the rider follows the lift.
-        character->UpdateGroundVelocity();
-        const auto ground_velocity = character->GetGroundVelocity();
-        const float vertical_speed = character->GetLinearVelocity().GetY();
-        const bool grounded = character->GetGroundState() == JPH::CharacterVirtual::EGroundState::OnGround &&
-            vertical_speed - ground_velocity.GetY() < 0.1f;
-        auto inherited = grounded ? ground_velocity : JPH::Vec3(0, vertical_speed, 0);
-        if (jump_requested && grounded) inherited += JPH::Vec3(0, jump_speed, 0);
-        const auto gravity = system.GetGravity();
-        character->SetLinearVelocity(to_jolt(walk_velocity) + inherited + gravity * tick_seconds);
-        character->ExtendedUpdate(tick_seconds, gravity, movement,
-            system.GetDefaultBroadPhaseLayerFilter(moving_layer), system.GetDefaultLayerFilter(moving_layer),
-            {}, {}, scratch);
-        // CharacterVirtual advances in ExtendedUpdate. A static map has no
-        // rigid bodies to integrate until a lift or a dynamic box is present.
-        if ((has_lift || !boxes.empty()) &&
+        for (auto* actor : characters) advance(*actor);
+        // Advance platforms once after all characters have sampled their velocities.
+        if ((has_lift || !boxes.empty() || !moving_platforms.empty()) &&
             system.Update(tick_seconds, 1, &scratch, &jobs) != JPH::EPhysicsUpdateError::None)
         {
             throw std::runtime_error("physics step exceeded its contact or body-pair limits");
         }
 
-        current.feet = from_jolt(character->GetPosition());
-        if (has_lift) current.lift_center = from_jolt(bodies.GetPosition(lift));
+        // MoveKinematic sets persistent velocities. Each request lasts just one tick.
+        for (auto id : moving_platforms) {
+            bodies.SetLinearAndAngularVelocity(id, JPH::Vec3::sZero(), JPH::Vec3::sZero());
+        }
+        moving_platforms.clear();
+
+        if (has_lift) current_lift = from_jolt(bodies.GetPosition(lift));
         for (auto& box : boxes) {
             box.previous = box.current;
             bodies.GetPositionAndRotation(box.body, box.current.center, box.current.rotation);
         }
-        if (current.feet.y < respawn_y)
-        {
-            reset_character();
-        }
     }
 };
+
+Character::Character(PhysicsWorld& world, Vec3 spawn) : state_(std::make_unique<State>())
+{
+    if (!detail::finite(spawn)) throw std::invalid_argument("physics spawn must be finite");
+    auto& scene = *world.impl_;
+    state_->world = world.impl_;
+    state_->spawn = state_->current = state_->previous = spawn;
+
+    // Each settings instance assigns a unique Jolt character ID. Only the shape is shared.
+    JPH::CharacterVirtualSettings settings;
+    settings.mShape = scene.capsule;
+    settings.mShapeOffset = JPH::Vec3{0, scene.half_cylinder + scene.radius, 0};
+    settings.mSupportingVolume = JPH::Plane(JPH::Vec3::sAxisY(), -scene.radius);
+    settings.mMaxSlopeAngle = std::numbers::pi_v<float> / 4.0f;
+    settings.mEnhancedInternalEdgeRemoval = true;
+    state_->controller = new JPH::CharacterVirtual(&settings, to_jolt(spawn), JPH::Quat::sIdentity(), 0, &scene.system);
+    state_->controller->SetCharacterVsCharacterCollision(&scene.collisions);
+    scene.refresh_contacts(*state_->controller);
+    scene.characters.push_back(state_.get());
+    try {
+        scene.collisions.Add(state_->controller);
+    } catch (...) {
+        scene.characters.pop_back();
+        throw;
+    }
+}
+
+Character::~Character()
+{
+    auto& scene = *state_->world;
+    scene.collisions.Remove(state_->controller);
+    std::erase(scene.characters, state_.get());
+}
+
+void Character::move(Vec3 velocity, bool jump_requested)
+{
+    if (!detail::finite(velocity)) throw std::invalid_argument("walk velocity must be finite");
+    if (state_->external) state_->world->refresh_contacts(*state_->controller);
+    state_->external = false;
+    state_->velocity = velocity;
+    state_->jump = jump_requested;
+}
+
+void Character::respawn(Vec3 feet)
+{
+    if (!detail::finite(feet)) throw std::invalid_argument("physics spawn must be finite");
+    state_->spawn = feet;
+    state_->world->reset_character(*state_);
+}
+
+Vec3 Character::feet(float interpolation) const
+{
+    validate_interpolation(interpolation);
+    return state_->previous + (state_->current - state_->previous) * interpolation;
+}
+
+bool Character::on_platform() const
+{
+    if (state_->external) return false;
+    const auto id = state_->controller->GetGroundBodyID();
+    if (id.IsInvalid() || !state_->controller->IsSupported()) return false;
+    const auto& scene = *state_->world;
+    return id == scene.lift || std::ranges::find(scene.kinematic, id) != scene.kinematic.end();
+}
+
+void Character::set_external_position(Vec3 feet)
+{
+    if (!detail::finite(feet)) throw std::invalid_argument("character position must be finite");
+    state_->external = true;
+    state_->previous = state_->current = feet;
+    state_->controller->SetPosition(to_jolt(feet));
+    state_->controller->SetLinearVelocity(JPH::Vec3::sZero());
+}
+
+PhysicsWorld::PhysicsWorld(const MeshData& map) : PhysicsWorld(map, std::nullopt, nullptr)
+{
+}
 
 PhysicsWorld::PhysicsWorld(const MeshData& map, Vec3 spawn) : PhysicsWorld(map, spawn, nullptr)
 {
@@ -272,19 +373,31 @@ PhysicsWorld::PhysicsWorld(const MeshData& map, const TrainingCourse& course, Ve
 {
 }
 
-PhysicsWorld::PhysicsWorld(const MeshData& map, Vec3 spawn, const TrainingCourse* course)
+PhysicsWorld::PhysicsWorld(const MeshData& map, std::optional<Vec3> spawn, const TrainingCourse* course)
 {
-    if (!detail::finite(spawn)) throw std::invalid_argument("physics spawn must be finite");
+    if (spawn && !detail::finite(*spawn)) throw std::invalid_argument("physics spawn must be finite");
     if (course && (!std::ranges::all_of(course->ramp, detail::finite) ||
         !detail::finite(course->lift_bottom) || !detail::finite(course->lift_half_extent) ||
         course->lift_half_extent.x <= 0 || course->lift_half_extent.y <= 0 || course->lift_half_extent.z <= 0)) {
         throw std::invalid_argument("physics course needs finite coordinates and positive lift dimensions");
     }
     static const JoltRuntime runtime;
-    impl_ = std::make_unique<Impl>(map, spawn, course);
+    impl_ = std::make_shared<Impl>(map, spawn.value_or(Vec3{}), course);
+    if (spawn) primary_ = std::make_unique<Character>(*this, *spawn);
 }
 
 PhysicsWorld::~PhysicsWorld() = default;
+
+Character& PhysicsWorld::primary() const
+{
+    if (!primary_) throw std::logic_error("single-character API requires a world constructed with a spawn");
+    return *primary_;
+}
+
+void PhysicsWorld::step()
+{
+    impl_->step();
+}
 
 void PhysicsWorld::step(Vec3 walk_velocity)
 {
@@ -293,24 +406,19 @@ void PhysicsWorld::step(Vec3 walk_velocity)
 
 void PhysicsWorld::step(Vec3 walk_velocity, bool jump_requested)
 {
-    if (!detail::finite(walk_velocity)) throw std::invalid_argument("walk velocity must be finite");
-    impl_->step(walk_velocity, jump_requested);
+    primary().move(walk_velocity, jump_requested);
+    step();
 }
 
 void PhysicsWorld::respawn(Vec3 feet)
 {
-    if (!detail::finite(feet)) throw std::invalid_argument("physics spawn must be finite");
-    impl_->spawn = feet;
-    impl_->reset_character();
+    primary().respawn(feet);
 }
 
 PhysicsPose PhysicsWorld::pose(float interpolation) const
 {
-    validate_interpolation(interpolation);
-    const auto& [previous_feet, previous_lift] = impl_->previous;
-    const auto& [feet, lift] = impl_->current;
-    return {previous_feet + (feet - previous_feet) * interpolation,
-        previous_lift + (lift - previous_lift) * interpolation};
+    return {primary().feet(interpolation),
+        impl_->previous_lift + (impl_->current_lift - impl_->previous_lift) * interpolation};
 }
 
 std::optional<float> PhysicsWorld::cast_ray(Vec3 start, Vec3 displacement) const
@@ -320,8 +428,65 @@ std::optional<float> PhysicsWorld::cast_ray(Vec3 start, Vec3 displacement) const
     }
     const JPH::RRayCast ray{JPH::RVec3(start.x, start.y, start.z), to_jolt(displacement)};
     JPH::RayCastResult hit;
-    if (!impl_->system.GetNarrowPhaseQuery().CastRay(ray, hit)) return std::nullopt;
+    if (!impl_->system.GetNarrowPhaseQuery().CastRay(ray, hit, {}, RayLayers{})) return std::nullopt;
     return hit.mFraction;
+}
+
+std::size_t PhysicsWorld::add_kinematic_box(Vec3 center, Vec3 half_extent, bool ray_hits)
+{
+    if (!detail::finite(center) || !detail::finite(half_extent) ||
+        half_extent.x <= 0 || half_extent.y <= 0 || half_extent.z <= 0) {
+        throw std::invalid_argument("invalid kinematic box");
+    }
+    const JPH::ShapeRefC shape = new JPH::BoxShape(to_jolt(half_extent), 0.0f);
+    auto& ids = impl_->kinematic;
+    impl_->moving_platforms.reserve(ids.size() + 1);
+    ids.emplace_back();
+    try {
+        ids.back() = impl_->add_body(shape, center, JPH::EMotionType::Kinematic,
+                                     ray_hits ? moving_layer : no_ray_layer);
+    } catch (...) {
+        ids.pop_back();
+        throw;
+    }
+    return ids.size() - 1;
+}
+
+void PhysicsWorld::set_kinematic_pose(std::size_t index, Vec3 center, float yaw)
+{
+    const auto id = impl_->kinematic.at(index);
+    if (id.IsInvalid() || !detail::finite(center) || !std::isfinite(yaw)) {
+        throw std::invalid_argument("invalid kinematic pose or removed body");
+    }
+    if (std::erase(impl_->moving_platforms, id)) {
+        impl_->system.GetBodyInterface().SetLinearAndAngularVelocity(id, JPH::Vec3::sZero(), JPH::Vec3::sZero());
+    }
+    const auto rotation = JPH::Quat::sRotation(JPH::Vec3::sAxisY(), yaw);
+    impl_->system.GetBodyInterface().SetPositionAndRotationWhenChanged(
+        id, to_jolt(center), rotation, JPH::EActivation::DontActivate);
+}
+
+void PhysicsWorld::move_kinematic_box(std::size_t index, Vec3 center, float yaw)
+{
+    const auto id = impl_->kinematic.at(index);
+    if (id.IsInvalid() || !detail::finite(center) || !std::isfinite(yaw)) {
+        throw std::invalid_argument("invalid kinematic pose or removed body");
+    }
+    auto& platforms = impl_->moving_platforms;
+    if (std::ranges::find(platforms, id) == platforms.end()) platforms.push_back(id);
+    impl_->system.GetBodyInterface().MoveKinematic(id, to_jolt(center),
+        JPH::Quat::sRotation(JPH::Vec3::sAxisY(), yaw), tick_seconds);
+}
+
+void PhysicsWorld::remove_kinematic_box(std::size_t index)
+{
+    auto& id = impl_->kinematic.at(index);
+    if (id.IsInvalid()) return;
+    auto& bodies = impl_->system.GetBodyInterface();
+    std::erase(impl_->moving_platforms, id);
+    bodies.RemoveBody(id);
+    bodies.DestroyBody(id);
+    id = JPH::BodyID{};
 }
 
 std::size_t PhysicsWorld::add_dynamic_box(Vec3 center, Vec3 half_extent, float mass)

@@ -26,18 +26,47 @@ struct PhysicsPose {
     Vec3 lift_center; // Zero in a world created without a training course.
 };
 
-// A Y-up world with a static triangle mesh and a walking capsule.
+class PhysicsWorld;
+
+// A walking capsule registered in one world for its lifetime.
+class Character final {
+public:
+    Character(PhysicsWorld& world, Vec3 spawn);
+    ~Character();
+    Character(const Character&) = delete;
+    Character& operator=(const Character&) = delete;
+
+    // Queue movement for the next world tick. Input is consumed once.
+    void move(Vec3 velocity, bool jump_requested = false);
+    void respawn(Vec3 feet);
+    [[nodiscard]] Vec3 feet(float interpolation = 1.0f) const;
+    [[nodiscard]] bool on_platform() const;
+    // A network-driven character blocks others but skips local integration
+    // until move() or respawn() returns control to the simulation.
+    void set_external_position(Vec3 feet);
+
+private:
+    friend class PhysicsWorld;
+    struct State;
+    std::unique_ptr<State> state_;
+};
+
+// A Y-up world with a static triangle mesh and independent walking capsules.
 // The world owns its colliders and can outlive the source mesh and course.
 class PhysicsWorld {
 public:
     static constexpr unsigned ticks_per_second = 60;
 
+    explicit PhysicsWorld(const MeshData& map);
+    // Constructors with a spawn also provide the single-character convenience API.
     PhysicsWorld(const MeshData& map, Vec3 spawn);
     PhysicsWorld(const MeshData& map, const TrainingCourse& course, Vec3 spawn);
     ~PhysicsWorld();
     PhysicsWorld(const PhysicsWorld&) = delete;
     PhysicsWorld& operator=(const PhysicsWorld&) = delete;
 
+    // Advance every local character and all rigid bodies once, at 60 Hz.
+    void step();
     // Advances one tick using world-space walking velocity in units per second.
     void step(Vec3 walk_velocity);
     // A jump request is applied for this tick when the capsule is grounded.
@@ -48,14 +77,25 @@ public:
     [[nodiscard]] PhysicsPose pose(float interpolation) const;
     // Return the fraction along displacement of the closest collision, if any.
     [[nodiscard]] std::optional<float> cast_ray(Vec3 start, Vec3 displacement) const;
+    // Scripted obstacles block the character. Disable ray hits when the game
+    // supplies a more precise intersection test for the same object.
+    [[nodiscard]] std::size_t add_kinematic_box(Vec3 center, Vec3 half_extent, bool ray_hits = true);
+    void set_kinematic_pose(std::size_t index, Vec3 center, float yaw);
+    // Move over the next physics tick so riders inherit translation and rotation.
+    void move_kinematic_box(std::size_t index, Vec3 center, float yaw);
+    void remove_kinematic_box(std::size_t index);
+
     // The returned index identifies the box for the lifetime of this world.
     [[nodiscard]] std::size_t add_dynamic_box(Vec3 center, Vec3 half_extent, float mass);
     [[nodiscard]] Mat4 box_transform(std::size_t box, float interpolation) const;
 
 private:
-    PhysicsWorld(const MeshData& map, Vec3 spawn, const TrainingCourse* course);
+    friend class Character;
+    PhysicsWorld(const MeshData& map, std::optional<Vec3> spawn, const TrainingCourse* course);
+    Character& primary() const;
     struct Impl;
-    std::unique_ptr<Impl> impl_;
+    std::shared_ptr<Impl> impl_;
+    std::unique_ptr<Character> primary_;
 };
 
 } // namespace simplegl
