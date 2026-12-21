@@ -40,6 +40,11 @@ precision highp float;
 layout(location = 0) in vec3 position;
 layout(location = 1) in vec4 color;
 layout(location = 2) in vec3 normal;
+#ifdef SKINNED
+layout(location = 4) in uvec4 joints;
+layout(location = 5) in vec4 weights;
+uniform mat4 bones[48];
+#endif
 uniform mat4 mvp;
 uniform mat4 model;
 uniform mat3 normal_transform;
@@ -56,9 +61,17 @@ out mediump vec3 vertex_color;
 void main() {
     uv = texcoord;
     opacity = color.a;
-    gl_Position = mvp * vec4(position, 1.0);
-    vec3 world = (model * vec4(position, 1.0)).xyz;
-    vec3 n = normalize(normal_transform * normal);
+    vec4 p = vec4(position, 1.0);
+    vec3 n = normal;
+#ifdef SKINNED
+    mat4 skin = weights.x * bones[joints.x] + weights.y * bones[joints.y]
+              + weights.z * bones[joints.z] + weights.w * bones[joints.w];
+    p = skin * p;
+    n = mat3(skin) * n;
+#endif
+    gl_Position = mvp * p;
+    vec3 world = (model * p).xyz;
+    n = normalize(normal_transform * n);
     vec3 to_eye = eye - world;
     eye_offset = to_eye;
     vec3 view = to_eye * inversesqrt(max(dot(to_eye, to_eye), 1e-16));
@@ -166,7 +179,23 @@ struct Frustum {
         float scale;
     };
 
-    bool visible(const Box& box) const noexcept {
+    bool visible(const Box& box, std::span<const Mat4> palette) const noexcept {
+        // A weighted vertex stays inside the union's convex hull. Reject a skinned
+        // range only if one plane excludes every joint's transformed bind box.
+        if (!palette.empty()) {
+            for (const auto& [n, offset] : planes) {
+                const bool inside = std::ranges::any_of(palette, [&](const Mat4& joint) {
+                    const auto& m = joint.values;
+                    const auto project = [&](std::size_t i) { return n.x*m[i] + n.y*m[i+1] + n.z*m[i+2]; };
+                    const Vec3 local{project(0), project(4), project(8)};
+                    const Vec3 extent{std::abs(local.x), std::abs(local.y), std::abs(local.z)};
+                    return dot(local, box.center) + project(12) + offset + dot(extent, box.extent)
+                        >= -tolerance * box.scale;
+                });
+                if (!inside) return false;
+            }
+            return true;
+        }
         const float margin = tolerance * box.scale;
         for (const auto& [normal, offset] : planes) {
             const Vec3 absolute{std::abs(normal.x), std::abs(normal.y), std::abs(normal.z)};
@@ -197,20 +226,25 @@ struct Renderer3DState {
     struct LitProgram {
         GLuint id{};
         GLint mvp{}, model{}, normal{}, tint{}, eye{}, direction{}, color{}, phong{}, textured{}, cutoff{};
-        GLint fog_range{}, fog_color{};
+        GLint fog_range{}, fog_color{}, bones{};
     };
     std::shared_ptr<Device> device;
     GLuint program{};
     GLint mvp_uniform{};
     GLint tint_uniform{}, textured_uniform{}, cutoff_uniform{};
-    LitProgram lit;
+    LitProgram regular, animated;
 
     void submit(const Mesh3DState* mesh, const Mat4& mvp, bool cull, bool mirrored,
-                GLint textured_location, GLint cutoff_location, auto setup);
+                GLint textured_location, GLint cutoff_location, auto setup, std::span<const Mat4> palette = {});
 
-    void init_lit() {
+    void init_lit(bool skinned) {
+        auto& lit = skinned ? animated : regular;
         if (lit.id) return;
-        lit.id = RenderAccess::compile_program(lit_vertex_shader, fragment_shader);
+        static_assert(max_skin_joints == 48);
+        std::string shader(lit_vertex_shader);
+        if (skinned) shader.insert(shader.find('\n') + 1, "#define SKINNED\n");
+        lit.id = RenderAccess::compile_program(shader.c_str(), fragment_shader);
+        if (skinned) lit.bones = glGetUniformLocation(lit.id, "bones[0]");
         lit.mvp = glGetUniformLocation(lit.id, "mvp");
         lit.model = glGetUniformLocation(lit.id, "model");
         lit.normal = glGetUniformLocation(lit.id, "normal_transform");
@@ -228,7 +262,8 @@ struct Renderer3DState {
     ~Renderer3DState() {
         if (device && RenderAccess::make_current_noexcept(device)) {
             glDeleteProgram(program);
-            glDeleteProgram(lit.id);
+            glDeleteProgram(regular.id);
+            glDeleteProgram(animated.id);
         }
     }
 };
@@ -245,6 +280,8 @@ struct Mesh3DState {
     GLuint vertices{};
     GLuint indices{};
     GLuint normals{};
+    GLuint skin{};
+    std::size_t required_joints{};
     GLuint uv{};
     std::vector<GLuint> textures;
     DrawRange single{};
@@ -258,6 +295,7 @@ struct Mesh3DState {
             glDeleteBuffers(1, &vertices);
             glDeleteBuffers(1, &indices);
             glDeleteBuffers(1, &normals);
+            glDeleteBuffers(1, &skin);
             glDeleteBuffers(1, &uv);
             for (const GLuint id : textures) glDeleteTextures(1, &id);
         }
@@ -338,7 +376,7 @@ Mesh3D Renderer3D::create_mesh(const MeshData& data) {
         });
     }
     detail::RenderAccess::make_current(state_->device);
-    if (packed_normals) state_->init_lit();
+    if (packed_normals) state_->init_lit(!data.skin.empty());
     auto mesh = std::make_unique<detail::Mesh3DState>();
     mesh->device = state_->device;
     mesh->index_count = static_cast<GLsizei>(data.indices.size());
@@ -371,6 +409,32 @@ Mesh3D Renderer3D::create_mesh(const MeshData& data) {
     glEnableVertexAttribArray(1);
     glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(Vertex3D),
                           reinterpret_cast<const void*>(offsetof(Vertex3D, color)));
+    if (!data.skin.empty()) {
+        if (!packed_normals || data.skin.size() != data.vertices.size())
+            throw std::invalid_argument("skinning requires weights and normals for every vertex");
+        for (const auto& vertex : data.skin) {
+            float sum = 0;
+            for (float weight : vertex.weights) {
+                if (!(weight >= 0)) throw std::invalid_argument("invalid joint weight");
+                sum += weight;
+            }
+            if (std::abs(sum - 1.0f) > 1e-4f) throw std::invalid_argument("skin weights must sum to one");
+            for (const auto joint : vertex.joints) {
+                if (joint >= max_skin_joints) throw std::invalid_argument("joint exceeds shader limit");
+                mesh->required_joints = std::max(mesh->required_joints, std::size_t(joint) + 1);
+            }
+        }
+        const auto bytes = data.skin.size() * sizeof(SkinVertex);
+        mesh->bytes += bytes;
+        glGenBuffers(1, &mesh->skin);
+        glBindBuffer(GL_ARRAY_BUFFER, mesh->skin);
+        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(bytes), data.skin.data(), GL_STATIC_DRAW);
+        glEnableVertexAttribArray(4);
+        glVertexAttribIPointer(4, 4, GL_UNSIGNED_BYTE, sizeof(SkinVertex), nullptr);
+        glEnableVertexAttribArray(5);
+        glVertexAttribPointer(5, 4, GL_FLOAT, GL_FALSE, sizeof(SkinVertex),
+                              reinterpret_cast<void*>(offsetof(SkinVertex, weights)));
+    }
     if (packed_normals) {
         const auto bytes = data.normals.size() * sizeof(PackedNormal);
         mesh->bytes += bytes;
@@ -415,13 +479,13 @@ Mesh3D Renderer3D::create_mesh(const MeshData& data) {
 }
 
 void detail::Renderer3DState::submit(const Mesh3DState* mesh, const Mat4& mvp, bool cull, bool mirrored,
-                                     GLint textured_location, GLint cutoff_location, auto setup) {
+                                     GLint textured_location, GLint cutoff_location, auto setup, std::span<const Mat4> palette) {
     if (!mesh || mesh->device != device) {
         throw std::invalid_argument("3D mesh is empty or belongs to another graphics context");
     }
     const Frustum frustum(mvp);
     const auto ranges = mesh->ranges.empty() ? std::span(&mesh->single, 1) : std::span(mesh->ranges);
-    const auto visible = [&](const auto& range) { return frustum.visible(range.bounds); };
+    const auto visible = [&](const auto& range) { return frustum.visible(range.bounds, palette); };
     auto first = std::ranges::find_if(ranges, visible);
     RenderAccess::prepare_3d(device, first != ranges.end(), cull, mirrored);
     if (first == ranges.end()) return;
@@ -467,7 +531,7 @@ void Renderer3D::draw(const Mesh3D& mesh, const Mat4& mvp, Color tint, bool cull
 
 void Renderer3D::draw_lit(const Mesh3D& mesh, const Mat4& model, const Mat4& view_projection,
                           Vec3 eye, const PhongLighting& light, Color tint, bool cull_back_faces,
-                          const std::optional<DistanceFog>& fog) {
+                          const std::optional<DistanceFog>& fog, std::span<const Mat4> palette) {
     if (!mesh.state_ || !mesh.state_->normals) throw std::invalid_argument("lit drawing requires mesh normals");
     const auto& m = model.values;
     if (m[3] != 0 || m[7] != 0 || m[11] != 0 || m[15] != 1) {
@@ -487,9 +551,13 @@ void Renderer3D::draw_lit(const Mesh3D& mesh, const Mat4& model, const Mat4& vie
         throw std::invalid_argument("fog requires finite distances with 0 <= start < end");
     }
     const Mat4 mvp = view_projection * model;
-    const auto& lit = state_->lit;
+    if (palette.size() < mesh.state_->required_joints || palette.size() > max_skin_joints ||
+        (mesh.state_->skin == 0) != palette.empty()) throw std::invalid_argument("palette does not match mesh");
+    const auto& lit = palette.empty() ? state_->regular : state_->animated;
     state_->submit(mesh.state_.get(), mvp, cull_back_faces, normal.mirrored, lit.textured, lit.cutoff, [&] {
         glUseProgram(lit.id);
+        if (!palette.empty())
+            glUniformMatrix4fv(lit.bones, static_cast<GLsizei>(palette.size()), GL_FALSE, palette[0].values.data());
         glUniformMatrix4fv(lit.mvp, 1, GL_FALSE, mvp.values.data());
         glUniformMatrix4fv(lit.model, 1, GL_FALSE, model.values.data());
         glUniformMatrix3fv(lit.normal, 1, GL_FALSE, normal.matrix.data());
@@ -504,7 +572,7 @@ void Renderer3D::draw_lit(const Mesh3D& mesh, const Mat4& model, const Mat4& vie
         } else {
             glUniform2f(lit.fog_range, 0.0f, 0.0f);
         }
-    });
+    }, palette);
 }
 
 } // namespace simplegl

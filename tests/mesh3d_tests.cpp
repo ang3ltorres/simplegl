@@ -133,6 +133,29 @@ void phong_gouraud() {
     std::puts("PASS Gouraud interpolation, Phong specular, packed normals, and transformed normals");
 }
 
+void animated_triangle() {
+    Renderer renderer(options());
+    Renderer3D scene(renderer);
+    auto data = triangle(0, red);
+    data.normals.assign(3, Vec3{0, 0, 1});
+    data.skin.assign(3, SkinVertex{{0, 1, 0, 0}, {0.5f, 0.5f, 0, 0}});
+    const auto mesh = scene.create_mesh(data);
+    AnimationClip clip{"slide", 1, 2, {{}, {}, {}, translation({8, 0, 0})}};
+    std::array<Mat4, 2> pose;
+    clip.sample(1.5f, pose);
+    expect(near(pose[1].values[12], 4), "skin keys interpolate and loop");
+    const PhongLighting light{.ambient = 1, .diffuse = 0, .specular = 0};
+    std::vector<Color> pixels(64 * 64);
+    renderer.begin();
+    expect_throw<std::invalid_argument>([&] { scene.draw_lit(mesh, {}, {}, {}); }, "missing palette");
+    scene.draw_lit(mesh, translation({-2, 0, 0}), {}, {0, 0, 1}, light, {}, false, {}, pose);
+    scene.draw_lit(mesh, translation({3, 0, 0}), {}, {0, 0, 1}, light, {}, false, {}, pose);
+    expect(renderer.stats().draw_calls == 1, "skin bounds cull only the offscreen triangle");
+    renderer.read_pixels(pixels);
+    color_is(pixel(pixels, 32, 32), red, "weighted joints move the triangle into view");
+    renderer.end();
+}
+
 void depth_and_pipeline() {
     Renderer renderer(options());
     Renderer3D scene(renderer);
@@ -328,6 +351,7 @@ int main() {
     try {
         math_and_loader();
         phong_gouraud();
+        animated_triangle();
         depth_and_pipeline();
         frustum_culling();
         textured_cutout();

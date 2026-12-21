@@ -17,11 +17,13 @@
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
+#include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/RegisterTypes.h>
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include <optional>
 #include <stdexcept>
@@ -135,6 +137,8 @@ TrainingCourse::TrainingCourse(float floor_y) :
 struct Character::State {
     std::shared_ptr<PhysicsWorld::Impl> world;
     JPH::Ref<JPH::CharacterVirtual> controller;
+    CharacterCapsule capsule;
+    bool resize(CharacterCapsule dimensions, float tolerance);
     Vec3 spawn, previous, current;
     Vec3 velocity{};
     bool jump{};
@@ -161,9 +165,14 @@ struct PhysicsWorld::Impl
     JPH::PhysicsSystem system;
     JPH::CharacterVsCharacterCollisionSimple collisions;
     std::vector<Character::State*> characters;
-    JPH::ShapeRefC capsule;
-    static constexpr float radius = 0.30f;
-    static constexpr float half_cylinder = 0.60f;
+    // A bounded cache shares common sizes without retaining every intermediate
+    // height used by a continuously resizing character. Jolt retains active shapes.
+    struct CachedCapsule {
+        CharacterCapsule dimensions;
+        JPH::ShapeRefC shape;
+    };
+    std::array<CachedCapsule, 8> capsules{};
+    std::size_t next_capsule{};
     JPH::BodyID lift;
     JPH::CharacterVirtual::ExtendedUpdateSettings movement;
     Vec3 lift_bottom;
@@ -197,9 +206,27 @@ struct PhysicsWorld::Impl
         }
         system.OptimizeBroadPhase();
 
-        capsule = new JPH::CapsuleShape(half_cylinder, radius);
         movement.mStickToFloorStepDown = JPH::Vec3(0, -0.22f, 0);
         movement.mWalkStairsStepUp = JPH::Vec3(0, 0.25f, 0);
+    }
+
+    const JPH::Shape* capsule_shape(CharacterCapsule dimensions)
+    {
+        for (const auto& entry : capsules) {
+            if (entry.shape && entry.dimensions == dimensions) return entry.shape;
+        }
+        const auto [height, radius] = dimensions;
+        const float center = height * 0.5f;
+        if (!std::isfinite(height) || !std::isfinite(radius) || radius <= 0 || center <= radius)
+            throw std::invalid_argument("capsule needs a positive radius and height greater than its diameter");
+
+        // Translate the capsule so every size has its origin at the feet.
+        const JPH::ShapeRefC shape = new JPH::CapsuleShape(center - radius, radius);
+        auto& entry = capsules[next_capsule];
+        entry.shape = new JPH::RotatedTranslatedShape(JPH::Vec3(0, center, 0), JPH::Quat::sIdentity(), shape);
+        entry.dimensions = dimensions;
+        next_capsule = (next_capsule + 1) % capsules.size();
+        return entry.shape;
     }
 
     JPH::BodyID add_body(const JPH::Shape* shape, Vec3 position, JPH::EMotionType motion,
@@ -287,7 +314,7 @@ struct PhysicsWorld::Impl
     }
 };
 
-Character::Character(PhysicsWorld& world, Vec3 spawn) : state_(std::make_unique<State>())
+Character::Character(PhysicsWorld& world, Vec3 spawn, CharacterCapsule capsule) : state_(std::make_unique<State>())
 {
     if (!detail::finite(spawn)) throw std::invalid_argument("physics spawn must be finite");
     auto& scene = *world.impl_;
@@ -296,9 +323,9 @@ Character::Character(PhysicsWorld& world, Vec3 spawn) : state_(std::make_unique<
 
     // Each settings instance assigns a unique Jolt character ID. Only the shape is shared.
     JPH::CharacterVirtualSettings settings;
-    settings.mShape = scene.capsule;
-    settings.mShapeOffset = JPH::Vec3{0, scene.half_cylinder + scene.radius, 0};
-    settings.mSupportingVolume = JPH::Plane(JPH::Vec3::sAxisY(), -scene.radius);
+    state_->capsule = capsule;
+    settings.mShape = scene.capsule_shape(capsule);
+    settings.mSupportingVolume = JPH::Plane(JPH::Vec3::sAxisY(), -capsule.radius);
     settings.mMaxSlopeAngle = std::numbers::pi_v<float> / 4.0f;
     settings.mEnhancedInternalEdgeRemoval = true;
     state_->controller = new JPH::CharacterVirtual(&settings, to_jolt(spawn), JPH::Quat::sIdentity(), 0, &scene.system);
@@ -329,6 +356,28 @@ void Character::move(Vec3 velocity, bool jump_requested)
     state_->jump = jump_requested;
 }
 
+bool Character::State::resize(CharacterCapsule dimensions, float tolerance)
+{
+    if (capsule == dimensions) return true;
+    auto& system = world->system;
+    const auto* shape = world->capsule_shape(dimensions);
+    if (!controller->SetShape(shape, tolerance, system.GetDefaultBroadPhaseLayerFilter(moving_layer),
+                              system.GetDefaultLayerFilter(moving_layer), {}, {}, world->scratch)) return false;
+    controller->SetSupportingVolume(JPH::Plane(JPH::Vec3::sAxisY(), -dimensions.radius));
+    capsule = dimensions;
+    return true;
+}
+
+bool Character::try_set_capsule(CharacterCapsule capsule)
+{
+    return state_->resize(capsule, 0.03f);
+}
+
+CharacterCapsule Character::capsule() const noexcept
+{
+    return state_->capsule;
+}
+
 void Character::respawn(Vec3 feet)
 {
     if (!detail::finite(feet)) throw std::invalid_argument("physics spawn must be finite");
@@ -351,9 +400,10 @@ bool Character::on_platform() const
     return id == scene.lift || std::ranges::find(scene.kinematic, id) != scene.kinematic.end();
 }
 
-void Character::set_external_position(Vec3 feet)
+void Character::set_external_position(Vec3 feet, std::optional<CharacterCapsule> capsule)
 {
     if (!detail::finite(feet)) throw std::invalid_argument("character position must be finite");
+    if (capsule) state_->resize(*capsule, std::numeric_limits<float>::max());
     state_->external = true;
     state_->previous = state_->current = feet;
     state_->controller->SetPosition(to_jolt(feet));

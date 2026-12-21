@@ -28,22 +28,33 @@ struct PhysicsPose {
 
 class PhysicsWorld;
 
+// Total height includes both rounded ends and must exceed twice the radius.
+struct CharacterCapsule {
+    float height = 1.80f;
+    float radius = 0.30f;
+    friend constexpr bool operator==(CharacterCapsule, CharacterCapsule) = default;
+};
+
 // A walking capsule registered in one world for its lifetime.
 class Character final {
 public:
-    Character(PhysicsWorld& world, Vec3 spawn);
+    Character(PhysicsWorld& world, Vec3 spawn, CharacterCapsule capsule = {});
     ~Character();
     Character(const Character&) = delete;
     Character& operator=(const Character&) = delete;
 
     // Queue movement for the next world tick. Input is consumed once.
     void move(Vec3 velocity, bool jump_requested = false);
+    // Keeps the feet fixed. Insufficient clearance leaves the old shape in place.
+    [[nodiscard]] bool try_set_capsule(CharacterCapsule capsule);
+    [[nodiscard]] CharacterCapsule capsule() const noexcept;
     void respawn(Vec3 feet);
     [[nodiscard]] Vec3 feet(float interpolation = 1.0f) const;
     [[nodiscard]] bool on_platform() const;
     // A network-driven character blocks others but skips local integration
     // until move() or respawn() returns control to the simulation.
-    void set_external_position(Vec3 feet);
+    // An optional replacement capsule is applied without a local clearance test.
+    void set_external_position(Vec3 feet, std::optional<CharacterCapsule> capsule = std::nullopt);
 
 private:
     friend class PhysicsWorld;

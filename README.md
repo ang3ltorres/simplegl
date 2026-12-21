@@ -219,10 +219,17 @@ world.step();
 const auto position = player.feet();
 ```
 
+Pass a `CharacterCapsule` as the third constructor argument to choose the total
+height and radius. Both must be finite and positive, with height greater than
+the diameter. Use `try_set_capsule({.height = 1.2f, .radius = 0.25f})` to
+resize at the feet. If clearance is blocked it returns false and `capsule()`
+still reports the previous dimensions.
+
 The capsules collide with each other and ride moving platforms. Use
 `feet(interpolation)` for rendering between ticks. A character driven by
 `set_external_position()` participates in collisions at its supplied position.
-Calling `move()` or `respawn()` resumes local simulation.
+An optional second argument supplies authoritative capsule dimensions without
+a local clearance check. Calling `move()` or `respawn()` resumes local simulation.
 
 Use `find_package(simplegl CONFIG REQUIRED COMPONENTS physics)` to require
 physics in an installed package. CMake links the bundled Jolt archive through

@@ -5,6 +5,8 @@
 
 #include <memory>
 #include <optional>
+#include <span>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -40,6 +42,11 @@ struct MeshDrawRange {
     float alpha_cutoff{-1}; // A negative value selects opaque drawing.
 };
 
+struct SkinVertex {
+    std::array<std::uint8_t, 4> joints;
+    std::array<float, 4> weights;
+};
+
 struct MeshData {
     std::vector<Vertex3D> vertices;
     std::vector<std::uint32_t> indices; // Triangles, three indices per face.
@@ -48,6 +55,7 @@ struct MeshData {
     std::vector<Vec2> texture_coordinates{};
     std::vector<MeshTexture> textures{};
     std::vector<MeshDrawRange> draw_ranges{};
+    std::vector<SkinVertex> skin{};
 };
 
 struct GltfOptions {
@@ -128,10 +136,31 @@ public:
     // Requires uploaded normals and an invertible affine model transform.
     void draw_lit(const Mesh3D& mesh, const Mat4& model, const Mat4& view_projection,
                   Vec3 eye, const PhongLighting& light = {}, Color tint = {},
-                  bool cull_back_faces = false, const std::optional<DistanceFog>& fog = std::nullopt);
+                  bool cull_back_faces = false, const std::optional<DistanceFog>& fog = std::nullopt,
+                  std::span<const Mat4> palette = {});
 
 private:
     std::unique_ptr<detail::Renderer3DState> state_;
 };
+
+inline constexpr std::size_t max_skin_joints = 48;
+
+struct AnimationClip {
+    std::string name;
+    float duration{};
+    std::size_t joint_count{};
+    std::vector<Mat4> frames; // Contiguous skin matrices, frame-major.
+    void sample(float seconds, std::span<Mat4> palette) const;
+};
+
+struct AnimatedMesh {
+    Mesh3D mesh;
+    std::vector<std::string> joints;
+    std::vector<AnimationClip> clips;
+};
+
+// One skin, rigid joints, synchronized evenly spaced LINEAR rotation/translation keys.
+// Precompute the joint matrices once. Instances only interpolate and upload a palette.
+[[nodiscard]] AnimatedMesh load_animated_gltf(Renderer3D& renderer, const char* path);
 
 } // namespace simplegl

@@ -124,7 +124,7 @@ JointMatrices joint_matrices(const fg::Asset& asset, const fg::Skin& skin,
 }
 
 void bake_skin(std::span<Vertex3D> vertices, std::span<Vec3> normals, const fg::Asset& asset,
-               const fg::Primitive& primitive, const JointMatrices& matrices) {
+               const fg::Primitive& primitive, const JointMatrices& matrices, std::span<SkinVertex> skin) {
     const auto joints = primitive.findAttribute("JOINTS_0");
     const auto weights = primitive.findAttribute("WEIGHTS_0");
     if (joints == primitive.attributes.end() || weights == primitive.attributes.end()) {
@@ -159,7 +159,7 @@ void bake_skin(std::span<Vertex3D> vertices, std::span<Vec3> normals, const fg::
             if (joint >= matrices.size() || !std::isfinite(weight[j]) || weight[j] < 0.0f) {
                 fail("invalid joint or weight");
             }
-            if (weight[j] != 0.0f) {
+            if (skin.empty() && weight[j] != 0.0f) {
                 const auto& matrix = matrices[joint];
                 posed += (matrix * local) * weight[j];
                 if (!normals.empty()) {
@@ -171,6 +171,13 @@ void bake_skin(std::span<Vertex3D> vertices, std::span<Vec3> normals, const fg::
             total += weight[j];
         }
         if (total <= 0.0f || !std::isfinite(total)) fail("invalid skin weight sum");
+        if (!skin.empty()) {
+            for (std::size_t j = 0; j < 4; ++j) {
+                skin[i].joints[j] = static_cast<std::uint8_t>(joint_indices[i][j]);
+                skin[i].weights[j] = weight[j] / total;
+            }
+            return;
+        }
         const Vec3 result{posed[0] / total, posed[1] / total, posed[2] / total};
         if (!std::isfinite(result.x) || !std::isfinite(result.y) || !std::isfinite(result.z)) {
             fail("nonfinite skinned position");
@@ -435,7 +442,8 @@ void append_primitive(MeshData& mesh, const fg::Asset& asset, const Geometry& pa
             });
         }
     }
-    if (skin) bake_skin(std::span(mesh.vertices).subspan(base), normals, asset, primitive, *skin);
+    if (skin) bake_skin(std::span(mesh.vertices).subspan(base), normals, asset, primitive, *skin,
+                        mesh.skin.empty() ? std::span<SkinVertex>{} : std::span(mesh.skin).subspan(base, positions.count));
 
     const auto color = primitive.findAttribute("COLOR_0");
     if (color != primitive.attributes.end()) {
@@ -508,7 +516,82 @@ void append_primitive(MeshData& mesh, const fg::Asset& asset, const Geometry& pa
     }
 }
 
-MeshData flatten(const fg::Asset& asset, const GltfOptions& options, Mat4* root_transform) {
+struct SceneNode { std::size_t index, parent; };
+
+void load_clips(const fg::Asset& asset, AnimatedMesh& model, std::span<const SceneNode> order,
+                const std::vector<bool>& visited) {
+    const auto& skin = asset.skins.front();
+    for (auto joint : skin.joints) model.joints.emplace_back(asset.nodes[joint].name);
+    JointMatrices world(asset.nodes.size());
+    std::vector<fg::TRS> pose(asset.nodes.size());
+    for (const auto& animation : asset.animations) {
+        if (animation.channels.empty()) fail("empty animation");
+        AnimationClip clip;
+        clip.name = animation.name;
+        clip.joint_count = skin.joints.size();
+        for (auto [index, parent] : order) {
+            if (const auto* trs = std::get_if<fg::TRS>(&asset.nodes[index].transform)) pose[index] = *trs;
+        }
+        struct Track { std::size_t node; const fg::Accessor& keys; bool rotation; };
+        std::vector<Track> tracks;
+        std::size_t count = 0;
+        for (const auto& channel : animation.channels) {
+            const auto& sampler = at(animation.samplers, channel.samplerIndex, "invalid animation sampler");
+            const auto& times = at(asset.accessors, sampler.inputAccessor, "invalid animation times");
+            const auto& keys = at(asset.accessors, sampler.outputAccessor, "invalid animation values");
+            const bool rotation = channel.path == fg::AnimationPath::Rotation;
+            if (!channel.nodeIndex || *channel.nodeIndex >= visited.size() || !visited[*channel.nodeIndex] ||
+                !std::holds_alternative<fg::TRS>(asset.nodes[*channel.nodeIndex].transform) ||
+                (!rotation && channel.path != fg::AnimationPath::Translation) ||
+                sampler.interpolation != fg::AnimationInterpolation::Linear ||
+                times.type != fg::AccessorType::Scalar || times.componentType != fg::ComponentType::Float ||
+                keys.type != (rotation ? fg::AccessorType::Vec4 : fg::AccessorType::Vec3) ||
+                keys.componentType != fg::ComponentType::Float || times.count < 2 || keys.count != times.count)
+                fail("expected linear translation/rotation keys");
+            check_accessor(asset, times);
+            check_accessor(asset, keys);
+            if (!count) {
+                count = times.count;
+                clip.duration = fg::getAccessorElement<float>(asset, times, count - 1);
+                if (!std::isfinite(clip.duration) || clip.duration <= 0) fail("invalid clip duration");
+            }
+            if (times.count != count) fail("animation tracks must have the same key count");
+            fg::iterateAccessorWithIndex<float>(asset, times, [&](float time, std::size_t i) {
+                const float expected = clip.duration * (static_cast<float>(i) / static_cast<float>(count - 1));
+                if (!std::isfinite(time) || std::abs(time - expected) > 1e-5f)
+                    fail("animation tracks must be uniformly sampled");
+            });
+            tracks.push_back({*channel.nodeIndex, keys, rotation});
+        }
+        clip.frames.reserve(count * clip.joint_count);
+        for (std::size_t frame = 0; frame < count; ++frame) {
+            for (const auto& track : tracks) {
+                auto& local = pose[track.node];
+                if (track.rotation) {
+                    const auto q = fg::getAccessorElement<fg::math::fvec4>(asset, track.keys, frame);
+                    local.rotation = fg::math::nquat(q[0], q[1], q[2], q[3]);
+                } else local.translation = fg::getAccessorElement<fg::math::fvec3>(asset, track.keys, frame);
+            }
+            for (auto [index, parent] : order) {
+                const auto& trs = pose[index];
+                const auto local = std::holds_alternative<fg::TRS>(asset.nodes[index].transform)
+                    ? scale(rotate(translate(fg::math::nmat4x4(), trs.translation), trs.rotation), trs.scale)
+                    : fg::getLocalTransformMatrix(asset.nodes[index]);
+                world[index] = index == parent ? local : world[parent] * local;
+            }
+            for (const auto& matrix : joint_matrices(asset, skin, world, visited)) {
+                auto& m = clip.frames.emplace_back();
+                for (std::size_t i = 0; i < 16; ++i) {
+                    m.values[i] = matrix.col(i / 4)[i % 4];
+                    if (!std::isfinite(m.values[i])) fail("invalid joint matrix");
+                }
+            }
+        }
+        model.clips.push_back(std::move(clip));
+    }
+}
+
+MeshData flatten(const fg::Asset& asset, const GltfOptions& options, Mat4* root_transform, AnimatedMesh* animated = nullptr) {
     if (asset.scenes.empty()) fail("file contains no glTF scene");
     const auto& scene = at(asset.scenes, asset.defaultScene.value_or(0), "invalid glTF scene index");
     struct PendingNode {
@@ -516,9 +599,17 @@ MeshData flatten(const fg::Asset& asset, const GltfOptions& options, Mat4* root_
         fg::math::nmat4x4 parent;
     };
     std::vector<PendingNode> pending;
+    std::vector<SceneNode> order;
+    std::vector<std::size_t> parents;
+    if (animated) {
+        if (asset.skins.size() != 1 || asset.skins.front().joints.size() > max_skin_joints ||
+            asset.animations.empty()) fail("expected one skin with animation clips");
+        parents.resize(asset.nodes.size());
+    }
     for (auto index : scene.nodeIndices) {
         const auto& node = at(asset.nodes, index, "invalid node index");
         if (options.root_node.empty() || std::string_view(node.name) == options.root_node) {
+            if (animated) parents[index] = index;
             pending.push_back({index, fg::math::nmat4x4{}});
         }
     }
@@ -548,12 +639,17 @@ MeshData flatten(const fg::Asset& asset, const GltfOptions& options, Mat4* root_
             const auto& mesh = at(asset.meshes, *node.meshIndex, "invalid mesh index");
             for (const auto& primitive : mesh.primitives) plan_primitive(plan, index, asset, primitive, options);
         }
-        for (auto child : node.children) pending.push_back({child, transforms[index]});
+        if (animated) order.push_back({index, parents[index]});
+        for (auto child : node.children) {
+            if (animated) at(parents, child, "invalid child") = index;
+            pending.push_back({child, transforms[index]});
+        }
     }
 
     // Traverse first so joint matrices are available even for later sibling nodes.
     std::vector<JointMatrices> palettes(asset.skins.size());
     MeshData result;
+    if (animated) result.skin.resize(plan.vertex_count);
     result.vertices.reserve(plan.vertex_count);
     result.indices.reserve(plan.index_count);
     if (options.load_normals) result.normals.reserve(plan.vertex_count);
@@ -571,13 +667,15 @@ MeshData flatten(const fg::Asset& asset, const GltfOptions& options, Mat4* root_
             if (palette.empty()) palette = joint_matrices(asset, description, transforms, visited);
             skin = &palette;
         }
+        if (animated && !skin) fail("animated mesh has unskinned geometry");
         append_primitive(result, asset, part, transforms[part.node], skin, options, texture_indices);
     }
     if (result.indices.empty()) fail("scene contains no triangle geometry");
+    if (animated) load_clips(asset, *animated, order, visited);
     if (options.load_textures) batch_materials(result);
     return result;
 }
-MeshData load_mesh(const char* path, const GltfOptions& options, Mat4* root_transform) {
+MeshData load_mesh(const char* path, const GltfOptions& options, Mat4* root_transform, AnimatedMesh* animated = nullptr) {
     if (!path || !*path) throw std::invalid_argument("glTF path must not be empty");
     try {
         const std::filesystem::path file(path);
@@ -590,14 +688,37 @@ MeshData load_mesh(const char* path, const GltfOptions& options, Mat4* root_tran
             ? fg::Options::LoadExternalBuffers | fg::Options::LoadExternalImages : fg::Options::LoadExternalBuffers;
         const auto selected = options.load_textures ? categories | Images | Textures | Samplers : categories;
         auto asset = parser.loadGltf(data.get(), std::filesystem::absolute(file).parent_path(),
-                                     parse_options, selected);
+                                     parse_options, animated ? selected | Animations : selected);
         check(asset.error());
-        return flatten(asset.get(), options, root_transform);
+        return flatten(asset.get(), options, root_transform, animated);
     } catch (const std::runtime_error& error) {
         throw std::runtime_error(std::string("loading glTF '") + path + "': " + error.what());
     }
 }
 } // namespace
+
+AnimatedMesh load_animated_gltf(Renderer3D& renderer, const char* path) {
+    AnimatedMesh result;
+    result.mesh = renderer.create_mesh(load_mesh(path, {.load_normals = true}, nullptr, &result));
+    return result;
+}
+
+void AnimationClip::sample(float seconds, std::span<Mat4> palette) const {
+    if (!joint_count || palette.size() != joint_count || frames.size() / joint_count < 2 ||
+        !(duration > 0) || !std::isfinite(seconds)) throw std::invalid_argument("invalid animation sample");
+    const auto last = frames.size() / joint_count - 1;
+    const float key = std::fmod(std::abs(seconds), duration) / duration * static_cast<float>(last);
+    const auto index = std::min(static_cast<std::size_t>(key), last - 1);
+    const float t = key - static_cast<float>(index);
+    const auto* a = frames.data() + index * joint_count;
+    const auto* b = a + joint_count;
+    for (std::size_t i = 0; i < joint_count; ++i) {
+        for (std::size_t j = 0; j < 16; ++j) {
+            const float start = a[i].values[j];
+            palette[i].values[j] = start + t * (b[i].values[j] - start);
+        }
+    }
+}
 
 MeshData load_gltf(const char* path, const GltfOptions& options) {
     return load_mesh(path, options, nullptr);
