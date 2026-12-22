@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <memory>
 #include <optional>
+#include <span>
 
 namespace simplegl {
 
@@ -33,6 +34,32 @@ struct CharacterCapsule {
     float height = 1.80f;
     float radius = 0.30f;
     friend constexpr bool operator==(CharacterCapsule, CharacterCapsule) = default;
+};
+
+// Temporary rigid parts collide only with terrain. They cannot obstruct gameplay
+// rays, characters or one another. Each parent must precede its children.
+struct DebrisPart {
+    Mat4 pose; // World-space center and orientation, no scaling.
+    Vec3 half_extent;
+    Vec3 velocity, spin; // World units/s and radians/s.
+    float mass = 1;
+    std::optional<std::size_t> parent{};
+    Vec3 pivot{}; // World-space joint position.
+    float swing = 0.8f;
+    float twist = 0.35f;
+};
+
+class Debris final {
+    friend class PhysicsWorld;
+public:
+    Debris(PhysicsWorld& world, std::span<const DebrisPart> parts);
+    ~Debris();
+    Debris(const Debris&) = delete;
+    Debris& operator=(const Debris&) = delete;
+    [[nodiscard]] Mat4 transform(std::size_t part, float interpolation = 1) const;
+private:
+    struct State;
+    std::unique_ptr<State> state_;
 };
 
 // A walking capsule registered in one world for its lifetime.
@@ -69,6 +96,8 @@ public:
     static constexpr unsigned ticks_per_second = 60;
 
     explicit PhysicsWorld(const MeshData& map);
+    // Reserve extra rigid bodies for larger worlds and transient effects.
+    PhysicsWorld(unsigned body_capacity, const MeshData& map);
     // Constructors with a spawn also provide the single-character convenience API.
     PhysicsWorld(const MeshData& map, Vec3 spawn);
     PhysicsWorld(const MeshData& map, const TrainingCourse& course, Vec3 spawn);
@@ -104,7 +133,8 @@ public:
 
 private:
     friend class Character;
-    PhysicsWorld(const MeshData& map, std::optional<Vec3> spawn, const TrainingCourse* course);
+    friend class Debris;
+    PhysicsWorld(const MeshData& map, std::optional<Vec3> spawn, const TrainingCourse* course, unsigned capacity = 32);
     Character& primary() const;
     struct Impl;
     std::shared_ptr<Impl> impl_;

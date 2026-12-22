@@ -19,6 +19,7 @@
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/PhysicsSystem.h>
+#include <Jolt/Physics/Constraints/SwingTwistConstraint.h>
 #include <Jolt/RegisterTypes.h>
 
 #include <algorithm>
@@ -36,10 +37,11 @@ namespace {
 constexpr JPH::ObjectLayer terrain_layer = 0;
 constexpr JPH::ObjectLayer moving_layer = 1;
 constexpr JPH::ObjectLayer no_ray_layer = 2;
-constexpr JPH::uint layer_count = 3;
+constexpr JPH::ObjectLayer debris_layer = 3;
+constexpr JPH::uint layer_count = 4;
 
 struct RayLayers final : JPH::ObjectLayerFilter {
-    bool ShouldCollide(JPH::ObjectLayer layer) const override { return layer != no_ray_layer; }
+    bool ShouldCollide(JPH::ObjectLayer layer) const override { return layer != no_ray_layer && layer != debris_layer; }
 };
 constexpr float tick_seconds = 1.0f / PhysicsWorld::ticks_per_second;
 constexpr float jump_speed = 4.5f;
@@ -180,20 +182,24 @@ struct PhysicsWorld::Impl
     unsigned lift_tick{};
     Vec3 previous_lift, current_lift;
     std::vector<DynamicBox> boxes;
+    std::vector<Debris::State*> effects;
+    void update_effects();
     std::vector<JPH::BodyID> kinematic;
     std::vector<JPH::BodyID> moving_platforms;
 
-    Impl(const MeshData& map, Vec3 feet, const TrainingCourse* course) :
+    Impl(const MeshData& map, Vec3 feet, const TrainingCourse* course, unsigned capacity) :
         lift_bottom(course ? course->lift_bottom : Vec3{}), previous_lift(lift_bottom), current_lift(lift_bottom)
     {
         broad_layers.MapObjectToBroadPhaseLayer(terrain_layer, JPH::BroadPhaseLayer(0));
         broad_layers.MapObjectToBroadPhaseLayer(moving_layer, JPH::BroadPhaseLayer(1));
         broad_layers.MapObjectToBroadPhaseLayer(no_ray_layer, JPH::BroadPhaseLayer(1));
+        broad_layers.MapObjectToBroadPhaseLayer(debris_layer, JPH::BroadPhaseLayer(2));
+        collision_pairs.EnableCollision(debris_layer, terrain_layer);
         collision_pairs.EnableCollision(no_ray_layer, moving_layer);
         collision_pairs.EnableCollision(terrain_layer, moving_layer);
         collision_pairs.EnableCollision(moving_layer, moving_layer);
         broad_filter.emplace(broad_layers, layer_count, collision_pairs, layer_count);
-        system.Init(32, 1, 64, 64, broad_layers, *broad_filter, collision_pairs);
+        system.Init(capacity, 1, 2*capacity, 2*capacity, broad_layers, *broad_filter, collision_pairs);
 
         const auto terrain = map_shape(map);
         const float floor = course ? feet.y : std::min(feet.y, terrain->GetLocalBounds().mMin.GetY());
@@ -294,7 +300,7 @@ struct PhysicsWorld::Impl
 
         for (auto* actor : characters) advance(*actor);
         // Advance platforms once after all characters have sampled their velocities.
-        if ((has_lift || !boxes.empty() || !moving_platforms.empty()) &&
+        if ((has_lift || !effects.empty() || !boxes.empty() || !moving_platforms.empty()) &&
             system.Update(tick_seconds, 1, &scratch, &jobs) != JPH::EPhysicsUpdateError::None)
         {
             throw std::runtime_error("physics step exceeded its contact or body-pair limits");
@@ -306,6 +312,7 @@ struct PhysicsWorld::Impl
         }
         moving_platforms.clear();
 
+        if (!effects.empty()) update_effects();
         if (has_lift) current_lift = from_jolt(bodies.GetPosition(lift));
         for (auto& box : boxes) {
             box.previous = box.current;
@@ -423,8 +430,15 @@ PhysicsWorld::PhysicsWorld(const MeshData& map, const TrainingCourse& course, Ve
 {
 }
 
-PhysicsWorld::PhysicsWorld(const MeshData& map, std::optional<Vec3> spawn, const TrainingCourse* course)
+PhysicsWorld::PhysicsWorld(unsigned capacity, const MeshData& map) :
+    PhysicsWorld(map, std::nullopt, nullptr, capacity)
 {
+}
+
+PhysicsWorld::PhysicsWorld(const MeshData& map, std::optional<Vec3> spawn, const TrainingCourse* course, unsigned capacity)
+{
+    if (capacity == 0 || capacity > JPH::BodyID::cMaxBodyIndex)
+        throw std::invalid_argument("invalid physics body capacity");
     if (spawn && !detail::finite(*spawn)) throw std::invalid_argument("physics spawn must be finite");
     if (course && (!std::ranges::all_of(course->ramp, detail::finite) ||
         !detail::finite(course->lift_bottom) || !detail::finite(course->lift_half_extent) ||
@@ -432,7 +446,7 @@ PhysicsWorld::PhysicsWorld(const MeshData& map, std::optional<Vec3> spawn, const
         throw std::invalid_argument("physics course needs finite coordinates and positive lift dimensions");
     }
     static const JoltRuntime runtime;
-    impl_ = std::make_shared<Impl>(map, spawn.value_or(Vec3{}), course);
+    impl_ = std::make_shared<Impl>(map, spawn.value_or(Vec3{}), course, capacity);
     if (spawn) primary_ = std::make_unique<Character>(*this, *spawn);
 }
 
@@ -571,10 +585,94 @@ std::size_t PhysicsWorld::add_dynamic_box(Vec3 center, Vec3 half_extent, float m
     return impl_->boxes.size() - 1;
 }
 
-Mat4 PhysicsWorld::box_transform(std::size_t index, float interpolation) const
+struct Debris::State {
+    std::shared_ptr<PhysicsWorld::Impl> scene;
+    std::vector<PhysicsWorld::Impl::DynamicBox> parts;
+    std::vector<JPH::Ref<JPH::TwoBodyConstraint>> joints;
+
+    ~State() {
+        std::erase(scene->effects, this);
+        for (auto& joint : joints) scene->system.RemoveConstraint(joint);
+        joints.clear();
+        auto& bodies = scene->system.GetBodyInterface();
+        for (const auto& part : parts) {
+            bodies.RemoveBody(part.body);
+            bodies.DestroyBody(part.body);
+        }
+    }
+};
+
+void PhysicsWorld::Impl::update_effects() {
+    auto& bodies = system.GetBodyInterface();
+    for (auto* effect : effects) {
+        for (auto& part : effect->parts) {
+            part.previous = part.current;
+            bodies.GetPositionAndRotation(part.body, part.current.center, part.current.rotation);
+        }
+    }
+}
+
+Debris::Debris(PhysicsWorld& world, std::span<const DebrisPart> parts) : state_(std::make_unique<State>()) {
+    auto& state = *state_;
+    state.scene = world.impl_;
+    auto& system = state.scene->system;
+    auto& bodies = system.GetBodyInterface();
+    state.parts.reserve(parts.size());
+    state.joints.reserve(parts.size());
+    for (const auto& part : parts) {
+        const auto& m = part.pose.values;
+        const Vec3 center{m[12],m[13],m[14]};
+        const auto half = part.half_extent;
+        const auto x = detail::unit_normal({m[0],m[1],m[2]});
+        const auto z = detail::unit_normal(cross(x,{m[4],m[5],m[6]}));
+        if (!detail::finite(center) || !detail::finite(half) || !detail::finite(part.velocity) ||
+            !detail::finite(part.spin) || !detail::finite(part.pivot) || !detail::finite(z) || z == Vec3{} ||
+            std::min({half.x,half.y,half.z}) <= 0 || !std::isfinite(part.mass) || part.mass <= 0 ||
+            (part.parent && (*part.parent >= state.parts.size() || !(part.swing > 0 && part.swing < 3.14f) ||
+                             !(part.twist > 0 && part.twist < 3.14f))))
+            throw std::invalid_argument("invalid debris body or joint");
+
+        // Orthonormalize linearly interpolated animation frames before Jolt consumes them.
+        auto basis = JPH::Mat44::sIdentity();
+        basis.SetAxisX(to_jolt(x));
+        basis.SetAxisY(to_jolt(cross(z,x)));
+        basis.SetAxisZ(to_jolt(z));
+        const PhysicsWorld::Impl::BoxPose pose{to_jolt(center), basis.GetQuaternion().Normalized()};
+        const float rounding = std::min({0.04f,half.x*0.5f,half.y*0.5f,half.z*0.5f});
+        const JPH::ShapeRefC shape = new JPH::BoxShape(to_jolt(half),rounding);
+        JPH::BodyCreationSettings settings(shape,pose.center,pose.rotation,JPH::EMotionType::Dynamic,debris_layer);
+        settings.mMotionQuality = JPH::EMotionQuality::LinearCast;
+        settings.mLinearVelocity = to_jolt(part.velocity);
+        settings.mAngularVelocity = to_jolt(part.spin);
+        settings.mAngularDamping = 0.55f;
+        settings.mRestitution = 0.24f;
+        settings.mFriction = 0.68f;
+        settings.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
+        settings.mMassPropertiesOverride.mMass = part.mass;
+        const auto id = bodies.CreateAndAddBody(settings,JPH::EActivation::Activate);
+        if (id.IsInvalid()) throw std::runtime_error("debris body capacity exceeded");
+        state.parts.push_back({id,pose,pose});
+        if (!part.parent) continue;
+
+        JPH::SwingTwistConstraintSettings joint;
+        joint.mPosition1 = joint.mPosition2 = to_jolt(part.pivot);
+        joint.mTwistAxis1 = joint.mTwistAxis2 = basis.GetAxisY();
+        joint.mPlaneAxis1 = joint.mPlaneAxis2 = basis.GetAxisX();
+        joint.mNormalHalfConeAngle = joint.mPlaneHalfConeAngle = part.swing;
+        joint.mTwistMinAngle = -part.twist;
+        joint.mTwistMaxAngle = part.twist;
+        joint.mMaxFrictionTorque = 0.15f;
+        state.joints.emplace_back(bodies.CreateConstraint(&joint,state.parts[*part.parent].body,id));
+        system.AddConstraint(state.joints.back());
+    }
+    state.scene->effects.push_back(&state);
+}
+
+Debris::~Debris() = default;
+
+static Mat4 interpolated_box(const auto& box, float interpolation)
 {
     validate_interpolation(interpolation);
-    const auto& box = impl_->boxes.at(index);
     const auto center = from_jolt(box.previous.center + (box.current.center - box.previous.center) * interpolation);
     const auto rotation = box.previous.rotation.SLERP(box.current.rotation, interpolation);
     const auto x = rotation.RotateAxisX();
@@ -582,6 +680,16 @@ Mat4 PhysicsWorld::box_transform(std::size_t index, float interpolation) const
     const auto z = rotation.RotateAxisZ();
     return {{x.GetX(), x.GetY(), x.GetZ(), 0, y.GetX(), y.GetY(), y.GetZ(), 0,
         z.GetX(), z.GetY(), z.GetZ(), 0, center.x, center.y, center.z, 1}};
+}
+
+Mat4 PhysicsWorld::box_transform(std::size_t index, float interpolation) const
+{
+    return interpolated_box(impl_->boxes.at(index), interpolation);
+}
+
+Mat4 Debris::transform(std::size_t index, float interpolation) const
+{
+    return interpolated_box(state_->parts.at(index), interpolation);
 }
 
 } // namespace simplegl

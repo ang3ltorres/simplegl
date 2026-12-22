@@ -55,4 +55,23 @@ int main() {
     }
     if (other.capsule() != small || std::abs(other.feet().y - feet.y) > 0.01f)
         throw std::runtime_error("shared shape changed during resize");
+
+    // Detached bodies collide with terrain without taking part in gameplay rays.
+    DebrisPart root;
+    root.pose.values[13] = 2;
+    root.half_extent = {0.2f,0.2f,0.2f};
+    DebrisPart link = root;
+    link.pose.values[13] = 2.5f;
+    link.parent = 0;
+    link.pivot = {0,2.25f,0};
+    link.spin = {1,0,3};
+    for (int repeat = 0; repeat < 20; ++repeat) {
+        Debris parts(world, std::array{root,link});
+        if (world.cast_ray({0,3,0}, {0,-2,0})) throw std::runtime_error("ray hit visual debris");
+        world.step();
+        if (parts.transform(0,0).values[13] != 2) throw std::runtime_error("lost initial pose");
+        for (int tick = 0; tick < 120; ++tick) world.step();
+        const float height = parts.transform(0).values[13];
+        if (!(height > 0.1f && height < 1)) throw std::runtime_error("debris did not land");
+    }
 }
