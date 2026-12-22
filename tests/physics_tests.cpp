@@ -19,6 +19,11 @@ int main() {
     for (int i = 0; i < 60; ++i) world.step();
     const auto feet = actor.feet();
     const auto ceiling = world.add_kinematic_box({0, 1.3f, 0}, {1, 0.1f, 1});
+    std::optional<std::size_t> body;
+    if (!world.cast_ray({0, 3, 0}, {0, -4, 0}, &body) || body != ceiling)
+        throw std::runtime_error("ray did not identify the kinematic box");
+    if (!world.cast_ray({2, 3, 0}, {0, -4, 0}, &body) || body)
+        throw std::runtime_error("static terrain retained a stale box index");
     if (actor.try_set_capsule(large) || actor.capsule() != small || actor.feet() != feet)
         throw std::runtime_error("blocked resize changed the character");
 

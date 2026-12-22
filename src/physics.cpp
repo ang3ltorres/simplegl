@@ -471,14 +471,21 @@ PhysicsPose PhysicsWorld::pose(float interpolation) const
         impl_->previous_lift + (impl_->current_lift - impl_->previous_lift) * interpolation};
 }
 
-std::optional<float> PhysicsWorld::cast_ray(Vec3 start, Vec3 displacement) const
+std::optional<float> PhysicsWorld::cast_ray(Vec3 start, Vec3 displacement,
+                                            std::optional<std::size_t>* kinematic_index) const
 {
+    if (kinematic_index) kinematic_index->reset();
     if (!detail::finite(start) || !detail::finite(displacement) || displacement == Vec3{}) {
         throw std::invalid_argument("ray needs a finite origin and nonzero displacement");
     }
     const JPH::RRayCast ray{JPH::RVec3(start.x, start.y, start.z), to_jolt(displacement)};
     JPH::RayCastResult hit;
     if (!impl_->system.GetNarrowPhaseQuery().CastRay(ray, hit, {}, RayLayers{})) return std::nullopt;
+    if (kinematic_index) {
+        const auto& bodies = impl_->kinematic;
+        const auto body = std::ranges::find(bodies, hit.mBodyID);
+        if (body != bodies.end()) *kinematic_index = static_cast<std::size_t>(body - bodies.begin());
+    }
     return hit.mFraction;
 }
 

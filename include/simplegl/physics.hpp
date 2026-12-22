@@ -87,7 +87,9 @@ public:
     // Use 0 for the previous pose, 1 for the current pose, or a fraction between them.
     [[nodiscard]] PhysicsPose pose(float interpolation) const;
     // Return the fraction along displacement of the closest collision, if any.
-    [[nodiscard]] std::optional<float> cast_ray(Vec3 start, Vec3 displacement) const;
+    // Optionally identify the kinematic box hit. Other hits and misses clear the index.
+    [[nodiscard]] std::optional<float> cast_ray(Vec3 start, Vec3 displacement,
+        std::optional<std::size_t>* kinematic_index = nullptr) const;
     // Scripted obstacles block the character. Disable ray hits when the game
     // supplies a more precise intersection test for the same object.
     [[nodiscard]] std::size_t add_kinematic_box(Vec3 center, Vec3 half_extent, bool ray_hits = true);
