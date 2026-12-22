@@ -1,0 +1,53 @@
+#include <simplegl/mesh3d.hpp>
+#include <simplegl/physics.hpp>
+
+#include <cmath>
+#include <limits>
+#include <stdexcept>
+
+using namespace simplegl;
+
+int main() {
+    const MeshData floor{
+        .vertices = {{{-5, 0, -5}}, {{-5, 0, 5}}, {{5, 0, 5}}, {{5, 0, -5}}},
+        .indices = {0, 1, 2, 0, 2, 3},
+    };
+    PhysicsWorld world(floor);
+    constexpr CharacterCapsule small{0.88f, 0.17f};
+    constexpr CharacterCapsule large{2.15f, 0.42f};
+    Character actor(world, {0, 0.1f, 0}, small);
+    for (int i = 0; i < 60; ++i) world.step();
+    const auto feet = actor.feet();
+    const auto ceiling = world.add_kinematic_box({0, 1.3f, 0}, {1, 0.1f, 1});
+    if (actor.try_set_capsule(large) || actor.capsule() != small || actor.feet() != feet)
+        throw std::runtime_error("blocked resize changed the character");
+
+    // Externally supplied dimensions must be accepted even under the ceiling.
+    actor.set_external_position(feet, large);
+    if (actor.capsule() != large) throw std::runtime_error("external size was ignored");
+    world.remove_kinematic_box(ceiling);
+    actor.move({});
+    world.step();
+    if (std::abs(actor.feet().y - feet.y) > 0.01f || !actor.try_set_capsule(small))
+        throw std::runtime_error("resize shifted the feet");
+
+    for (auto invalid : {CharacterCapsule{1, 0}, CharacterCapsule{1, 0.5f},
+                         CharacterCapsule{std::numeric_limits<float>::infinity(), 0.2f}}) {
+        try {
+            (void)actor.try_set_capsule(invalid);
+            throw std::runtime_error("invalid dimensions accepted");
+        } catch (const std::invalid_argument&) {
+            if (actor.capsule() != small) throw std::runtime_error("invalid resize changed the shape");
+        }
+    }
+
+    // Exercise more sizes than the shape cache holds while a second actor uses the original.
+    Character other(world, {3, 0, 0}, small);
+    for (int i = 0; i < 24; ++i) {
+        if (!actor.try_set_capsule({1.0f + 0.04f * static_cast<float>(i), 0.22f}))
+            throw std::runtime_error("unobstructed resize failed");
+        world.step();
+    }
+    if (other.capsule() != small || std::abs(other.feet().y - feet.y) > 0.01f)
+        throw std::runtime_error("shared shape changed during resize");
+}
