@@ -61,11 +61,14 @@ struct SoundState {
         // Disconnect the node and wait for its processing before releasing data
         // or the retained engine. C structs never move after initialization.
         if (initialized) ma_sound_uninit(&sound);
+        if (filter_initialized) ma_lpf_node_uninit(filter.get(), nullptr);
         if (buffer_initialized) ma_audio_buffer_uninit(&buffer);
     }
 
     std::shared_ptr<AudioState> audio;
     ma_sound sound{};
+    std::unique_ptr<ma_lpf_node> filter;
+    bool filter_initialized{};
     ma_audio_buffer buffer{};
     bool initialized{};
     bool buffer_initialized{};
@@ -112,6 +115,13 @@ void Sound::set_volume(float gain) {
     ma_sound_set_volume(&state().sound, gain);
 }
 
+void Sound::set_pan(float pan) {
+    if (!std::isfinite(pan) || std::abs(pan) > 1) {
+        throw std::invalid_argument("pan must be finite and in [-1, 1]");
+    }
+    ma_sound_set_pan(&state().sound, pan);
+}
+
 void Sound::set_looping(bool looping) { ma_sound_set_looping(&state().sound, looping ? MA_TRUE : MA_FALSE); }
 bool Sound::is_playing() const { return ma_sound_is_playing(&state().sound) == MA_TRUE; }
 bool Sound::at_end() const { return ma_sound_at_end(&state().sound) == MA_TRUE; }
@@ -154,11 +164,27 @@ AudioEngine::~AudioEngine() = default;
 Sound AudioEngine::load_sound(const char* path, const SoundOptions& options) {
     if (!path || *path == '\0') throw std::invalid_argument("sound path must not be empty");
     auto sound = std::make_unique<detail::SoundState>(state_);
+    const auto cutoff = options.low_pass_hz;
+    if (!std::isfinite(cutoff) || cutoff < 0 || cutoff >= 0.5f * static_cast<float>(sample_rate())) {
+        throw std::invalid_argument("invalid low-pass cutoff");
+    }
     const ma_uint32 flags = MA_SOUND_FLAG_NO_SPATIALIZATION |
+        (cutoff > 0 ? MA_SOUND_FLAG_NO_DEFAULT_ATTACHMENT : 0) |
         (options.streaming ? MA_SOUND_FLAG_STREAM : MA_SOUND_FLAG_DECODE);
     check(ma_sound_init_from_file(&state_->engine, path, flags, nullptr, nullptr, &sound->sound),
           "loading sound file");
     sound->initialized = true;
+    if (cutoff > 0) {
+        auto& engine = state_->engine;
+        sound->filter = std::make_unique<ma_lpf_node>();
+        const auto config = ma_lpf_node_config_init(channels(), sample_rate(), cutoff, 2);
+        check(ma_lpf_node_init(ma_engine_get_node_graph(&engine), &config, nullptr, sound->filter.get()),
+              "initializing low-pass filter");
+        sound->filter_initialized = true;
+        check(ma_node_attach_output_bus(&sound->sound, 0, sound->filter.get(), 0), "routing sound to filter");
+        check(ma_node_attach_output_bus(sound->filter.get(), 0, ma_engine_get_endpoint(&engine), 0),
+              "routing filter to mixer");
+    }
     ma_sound_set_looping(&sound->sound, options.looping ? MA_TRUE : MA_FALSE);
     const auto length_result = ma_sound_get_length_in_seconds(&sound->sound, &sound->duration);
     if (length_result != MA_SUCCESS) {

@@ -129,6 +129,28 @@ void pcm_and_lifetimes() {
     std::puts("PASS copied PCM, mixing, volume, moves, and resource lifetime");
 }
 
+void stereo_filter() {
+    simplegl::AudioEngine audio({.device = false});
+    const std::string path = std::string(SIMPLEGL_AUDIO_FIXTURES) + "/tone.wav";
+    auto measure = [&](float cutoff, float pan) {
+        auto sound = audio.load_sound(path.c_str(), {.low_pass_hz = cutoff});
+        sound.set_pan(pan);
+        sound.play();
+        std::array<float, 9600> output{};
+        audio.render(output);
+        std::array<float, 2> power{};
+        for (std::size_t i = 0; i < output.size(); ++i) power[i % 2] += output[i] * output[i];
+        return power;
+    };
+    const auto left = measure(0, -1);
+    const auto right = measure(100, 1);
+    expect(left[0] > 0 && left[1] == 0 && right[1] > 0 && right[0] == 0, "stereo panning");
+    expect(right[1] < left[0] * 0.5f, "low-pass attenuates the test tone");
+    expect_throw<std::invalid_argument>([&] { (void)measure(24000, 0); }, "invalid cutoff");
+    expect_throw<std::invalid_argument>([&] { (void)measure(0, 2); }, "invalid pan");
+    std::puts("PASS stereo panning and low-pass filtering");
+}
+
 void validation() {
     expect_throw<std::invalid_argument>([] { simplegl::AudioEngine invalid({.sample_rate = 0}); }, "invalid rate");
     simplegl::AudioEngine audio({.device = false});
@@ -163,6 +185,7 @@ int main() {
         file_playback("tone.ogg", true);
         file_playback("tone.mp3", true);
         pcm_and_lifetimes();
+        stereo_filter();
         validation();
     } catch (const std::exception& error) {
         std::fprintf(stderr, "FAIL: %s\n", error.what());

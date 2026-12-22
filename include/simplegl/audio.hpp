@@ -15,6 +15,7 @@ struct AudioOptions {
 struct SoundOptions {
     bool streaming{false};          // Decode short effects once; stream long music.
     bool looping{false};
+    float low_pass_hz{};           // Zero disables filtering. Otherwise below half the output rate.
 };
 
 namespace detail {
@@ -40,6 +41,7 @@ public:
     void stop();                    // Pause and rewind.
     void seek_seconds(float seconds);
     void set_volume(float gain);    // Linear gain in [0, 1].
+    void set_pan(float pan);        // Stereo balance from -1 (left) to +1 (right).
     void set_looping(bool looping);
     [[nodiscard]] bool is_playing() const;
     [[nodiscard]] bool at_end() const;
