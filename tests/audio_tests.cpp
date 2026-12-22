@@ -179,9 +179,11 @@ int main() {
     static_assert(std::is_nothrow_move_constructible_v<simplegl::Sound>);
     try {
         file_playback("tone.wav", false);
+        file_playback("tone.flac", false);
         file_playback("tone.ogg", false);
         file_playback("tone.mp3", false);
         file_playback("tone.wav", true);
+        file_playback("tone.flac", true);
         file_playback("tone.ogg", true);
         file_playback("tone.mp3", true);
         pcm_and_lifetimes();

@@ -9,7 +9,7 @@ rotation, tinting, UV flips, an axis-aligned camera, scissor clipping,
 alpha/opaque/additive blending, offscreen render textures, and a lightweight
 `Sprite` class. PNG/JPEG/BMP/TGA files can be loaded directly. SDL events remain available directly.
 
-The optional `simplegl::audio` target provides WAV, Ogg Vorbis, and MP3 playback through
+The optional `simplegl::audio` target provides WAV, FLAC, Ogg Vorbis, and MP3 playback through
 miniaudio, with decoded effects, streaming music, mixing, looping, and volume controls.
 The optional `simplegl::text` target renders TrueType fonts with FreeType and
 single-channel glyph atlases.
@@ -422,7 +422,7 @@ unsupported faces, invalid parameters, and an overflowing atlas fail explicitly.
 ctest --test-dir build/release -R simplegl.font --output-on-failure
 ```
 
-## WAV, Ogg Vorbis, and MP3 audio
+## WAV, FLAC, Ogg Vorbis, and MP3 audio
 
 Include `<simplegl/audio.hpp>` and link the separate `simplegl::audio` target:
 
@@ -464,7 +464,7 @@ control thread. Vorbis callback-mode seeking can decode forward from an earlier
 position and is best kept out of latency-sensitive paths. The wrapper caches
 duration at load time, including an Ogg metadata probe when necessary.
 
-Ogg files use the Vorbis codec. WAV and MP3 use miniaudio's built-in decoders.
+Ogg files use the Vorbis codec. WAV, FLAC, and MP3 use miniaudio's built-in decoders.
 ALSA and PulseAudio playback backends use runtime linking and require a working
 Linux audio service or device for playback.
 

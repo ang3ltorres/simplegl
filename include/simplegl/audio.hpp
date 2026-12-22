@@ -71,7 +71,7 @@ public:
     AudioEngine(AudioEngine&&) = delete;
     AudioEngine& operator=(AudioEngine&&) = delete;
 
-    // WAV, Ogg Vorbis, and MP3 files. Loading is synchronous; do it
+    // WAV, FLAC, Ogg Vorbis, and MP3 files. Loading is synchronous; do it
     // before latency-sensitive gameplay. File data is owned by the mixer.
     [[nodiscard]] Sound load_sound(const char* path, const SoundOptions& options = {});
 
