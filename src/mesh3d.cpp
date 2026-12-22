@@ -97,10 +97,17 @@ in highp vec3 eye_offset;
 uniform sampler2D base_image;
 uniform bool textured;
 uniform float alpha_cutoff;
+uniform float dissolve;
 uniform highp vec2 fog_range;
 uniform vec3 fog_color;
 out vec4 output_color;
 void main() {
+    if (dissolve > 0.0) {
+        // Ordered coverage preserves depth writes without a sorted transparent pass.
+        const int bayer[16] = int[16](0,8,2,10, 12,4,14,6, 3,11,1,9, 15,7,13,5);
+        ivec2 cell = ivec2(gl_FragCoord.xy) & 3;
+        if (float(bayer[cell.y*4+cell.x])+0.5 < dissolve*16.0) discard;
+    }
     vec4 texel = textured ? texture(base_image, uv) : vec4(1.0);
     if (alpha_cutoff >= 0.0 && texel.a * opacity < alpha_cutoff) discard;
     vec3 color = vertex_color * texel.rgb;
@@ -225,7 +232,7 @@ namespace detail {
 struct Renderer3DState {
     struct LitProgram {
         GLuint id{};
-        GLint mvp{}, model{}, normal{}, tint{}, eye{}, direction{}, color{}, phong{}, textured{}, cutoff{};
+        GLint dissolve{}, mvp{}, model{}, normal{}, tint{}, eye{}, direction{}, color{}, phong{}, textured{}, cutoff{};
         GLint fog_range{}, fog_color{}, bones{};
     };
     std::shared_ptr<Device> device;
@@ -245,6 +252,7 @@ struct Renderer3DState {
         if (skinned) shader.insert(shader.find('\n') + 1, "#define SKINNED\n");
         lit.id = RenderAccess::compile_program(shader.c_str(), fragment_shader);
         if (skinned) lit.bones = glGetUniformLocation(lit.id, "bones[0]");
+        lit.dissolve = glGetUniformLocation(lit.id, "dissolve");
         lit.mvp = glGetUniformLocation(lit.id, "mvp");
         lit.model = glGetUniformLocation(lit.id, "model");
         lit.normal = glGetUniformLocation(lit.id, "normal_transform");
@@ -531,7 +539,7 @@ void Renderer3D::draw(const Mesh3D& mesh, const Mat4& mvp, Color tint, bool cull
 
 void Renderer3D::draw_lit(const Mesh3D& mesh, const Mat4& model, const Mat4& view_projection,
                           Vec3 eye, const PhongLighting& light, Color tint, bool cull_back_faces,
-                          const std::optional<DistanceFog>& fog, std::span<const Mat4> palette) {
+                          const std::optional<DistanceFog>& fog, std::span<const Mat4> palette, float dissolve) {
     if (!mesh.state_ || !mesh.state_->normals) throw std::invalid_argument("lit drawing requires mesh normals");
     const auto& m = model.values;
     if (m[3] != 0 || m[7] != 0 || m[11] != 0 || m[15] != 1) {
@@ -541,7 +549,7 @@ void Renderer3D::draw_lit(const Mesh3D& mesh, const Mat4& model, const Mat4& vie
     if (!normal.valid) throw std::invalid_argument("lit model transform must be invertible");
     const Vec3 direction = detail::unit_normal(light.toward_light);
     const auto strength = [](float value) { return value >= 0 && value <= 1; };
-    if (!detail::finite(eye) || direction == Vec3{} || !strength(light.ambient) ||
+    if (!strength(dissolve) || !detail::finite(eye) || direction == Vec3{} || !strength(light.ambient) ||
         !strength(light.diffuse) || !strength(light.specular) ||
         !std::isfinite(light.shininess) || light.shininess <= 0) {
         throw std::invalid_argument("invalid Phong lighting parameters");
@@ -556,6 +564,7 @@ void Renderer3D::draw_lit(const Mesh3D& mesh, const Mat4& model, const Mat4& vie
     const auto& lit = palette.empty() ? state_->regular : state_->animated;
     state_->submit(mesh.state_.get(), mvp, cull_back_faces, normal.mirrored, lit.textured, lit.cutoff, [&] {
         glUseProgram(lit.id);
+        glUniform1f(lit.dissolve, dissolve);
         if (!palette.empty())
             glUniformMatrix4fv(lit.bones, static_cast<GLsizei>(palette.size()), GL_FALSE, palette[0].values.data());
         glUniformMatrix4fv(lit.mvp, 1, GL_FALSE, mvp.values.data());

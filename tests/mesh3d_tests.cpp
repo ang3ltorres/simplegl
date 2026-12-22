@@ -108,6 +108,16 @@ void phong_gouraud() {
            "Gouraud interpolates lit vertex colors instead of normals");
     renderer.end();
 
+    renderer.begin();
+    scene.draw_lit(gradient, {}, {}, {0,0,100}, light, {}, false, {}, {}, 0.5f);
+    renderer.read_pixels(pixels);
+    int visible = 0;
+    for (int y = 30; y < 34; ++y)
+        for (int x = 30; x < 34; ++x)
+            if (pixel(pixels,x,y).r) ++visible;
+    expect(visible == 8, "half dissolve must cover eight of sixteen samples");
+    renderer.end();
+
     data = triangle(0, {0, 0, 0, 255});
     data.normals.assign(3, Vec3{0, 0, 1});
     const auto smooth = scene.create_mesh(data);
