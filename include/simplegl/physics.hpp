@@ -36,6 +36,12 @@ struct CharacterCapsule {
     friend constexpr bool operator==(CharacterCapsule, CharacterCapsule) = default;
 };
 
+// The pose is relative to the kinematic body's origin and has no scaling.
+struct ColliderBox {
+    Mat4 pose;
+    Vec3 half_extent;
+};
+
 // Temporary rigid parts collide only with terrain. They cannot obstruct gameplay
 // rays, characters or one another. Each parent must precede its children.
 struct DebrisPart {
@@ -143,6 +149,9 @@ public:
     // Scripted obstacles block the character. Disable ray hits when the game
     // supplies a more precise intersection test for the same object.
     [[nodiscard]] std::size_t add_kinematic_box(Vec3 center, Vec3 half_extent, bool ray_hits = true);
+    // Replace the local shape between ticks. All parts share the existing
+    // handle, world pose, motion and ray filter. Supply at least one box.
+    void set_kinematic_boxes(std::size_t index, std::span<const ColliderBox> parts);
     void set_kinematic_pose(std::size_t index, Vec3 center, float yaw);
     // Move over the next physics tick so riders inherit translation and rotation.
     void move_kinematic_box(std::size_t index, Vec3 center, float yaw);

@@ -259,6 +259,11 @@ so old exclusion lists cannot hide a replacement object. Set poses directly
 for teleports. Use `move_kinematic_box` with a rigid matrix each fixed tick
 when a character should inherit the motion.
 
+For an obstacle made of several boxes, pass a span of `ColliderBox` values
+to `world.set_kinematic_boxes(handle, parts)` between ticks. Each part uses
+a rigid local pose and positive half extents. The object keeps one stable
+handle for ray hits, exclusions, motion and removal as its shape changes.
+
 Use `find_package(simplegl CONFIG REQUIRED COMPONENTS physics)` to require
 physics in an installed package. CMake links the bundled Jolt archive through
 the core target. Static linking brings it into executables that use physics.

@@ -11,6 +11,41 @@ int main() {
     // Terrain and rigid transforms must also link with the 3D renderer disabled.
     const MeshData floor = HeightField({-5,0,-5}, 2, 2, 10, {0,0,0,0}).mesh();
     PhysicsWorld world(floor);
+    // Both arms of a bent obstacle must retain the same ray handle. Replacing
+    // the shape must also update the broad phase and leave the origin fixed.
+    {
+        const auto id = world.add_kinematic_box({1,1,0}, {.2f,.2f,.2f});
+        std::array parts{
+            ColliderBox{translation({-1,0,0}), {1,.75f,.25f}},
+            ColliderBox{translation({1,0,1})*rotation_y(-.78539816f), {1.45f,.75f,.25f}}
+        };
+        world.set_kinematic_boxes(id,parts);
+        const auto test = [&](float x, float z, bool expected, bool exclude = false) {
+            std::optional<std::size_t> hit;
+            const std::span<const std::size_t> ignore(&id,exclude ? 1u : 0u);
+            auto fraction = world.cast_ray({x,3,z},{0,-2.9f,0},&hit,ignore);
+            if (bool(fraction)!=expected || (expected && hit!=id))
+                throw std::runtime_error("compound body returned wrong ray hit");
+        };
+        test(-.8f,0,true);
+        test(2.8f,1.8f,true);
+        test(2.8f,1.8f,false,true);
+        test(2.8f,.2f,false);
+        parts[1].half_extent.x = 0;
+        try {
+            world.set_kinematic_boxes(id,parts);
+            throw std::runtime_error("accepted an empty box");
+        } catch (const std::invalid_argument&) {}
+        test(2.8f,1.8f,true);
+        world.set_kinematic_boxes(id,std::span(parts).first(1));
+        test(2.8f,1.8f,false);
+        test(-.8f,0,true);
+        world.set_kinematic_pose(id,{2,1,0},0);
+        test(-.8f,0,false);
+        test(1,0,true);
+        world.remove_kinematic_box(id);
+        test(1,0,false);
+    }
     constexpr CharacterCapsule small{0.88f, 0.17f};
     constexpr CharacterCapsule large{2.15f, 0.42f};
     Character actor(world, {0, 0.1f, 0}, small);

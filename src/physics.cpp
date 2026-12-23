@@ -20,6 +20,7 @@
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
+#include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/Physics/Constraints/SwingTwistConstraint.h>
 #include <Jolt/Physics/Constraints/SixDOFConstraint.h>
@@ -172,6 +173,7 @@ struct PhysicsWorld::Impl
         JPH::RVec3 center;
         JPH::Quat rotation;
     };
+    static BoxPose rigid_pose(const Mat4& pose);
     struct DynamicBox {
         JPH::BodyID body;
         BoxPose previous;
@@ -664,23 +666,50 @@ void PhysicsWorld::move_kinematic_box(std::size_t index, Vec3 center, float yaw)
         JPH::Quat::sRotation(JPH::Vec3::sAxisY(), yaw), tick_seconds);
 }
 
-void PhysicsWorld::move_kinematic_box(std::size_t index, const Mat4& pose)
+PhysicsWorld::Impl::BoxPose PhysicsWorld::Impl::rigid_pose(const Mat4& pose)
 {
-    const auto id = impl_->kinematic.at(index);
     const auto& m = pose.values;
     const Vec3 center{m[12],m[13],m[14]};
     const Vec3 x{m[0],m[1],m[2]}, y{m[4],m[5],m[6]}, z{m[8],m[9],m[10]};
-    if (id.IsInvalid() || !detail::finite(center) || !detail::finite(x) || !detail::finite(y) ||
+    if (m[3]!=0 || m[7]!=0 || m[11]!=0 || m[15]!=1 ||
+        !detail::finite(center) || !detail::finite(x) || !detail::finite(y) ||
         !detail::finite(z) || std::abs(dot(x,x)-1)>.001f || std::abs(dot(y,y)-1)>.001f ||
         std::abs(dot(z,z)-1)>.001f || std::abs(dot(x,y))>.001f || std::abs(dot(y,z))>.001f ||
         std::abs(dot(x,z))>.001f || dot(cross(x,y),z)<.999f)
-        throw std::invalid_argument("expected a rigid kinematic pose and live body");
+        throw std::invalid_argument("expected a rigid kinematic pose");
     auto basis = JPH::Mat44::sIdentity();
     basis.SetAxisX(to_jolt(x));
     basis.SetAxisY(to_jolt(y));
     basis.SetAxisZ(to_jolt(z));
+    return {to_jolt(center),basis.GetQuaternion().Normalized()};
+}
+
+void PhysicsWorld::set_kinematic_boxes(std::size_t index, std::span<const ColliderBox> parts)
+{
+    const auto id = impl_->kinematic.at(index);
+    if (id.IsInvalid() || parts.empty())
+        throw std::invalid_argument("expected a live body and at least one box");
+    JPH::StaticCompoundShapeSettings boxes;
+    boxes.mSubShapes.reserve(parts.size());
+    for (const auto& part : parts) {
+        const auto half = part.half_extent;
+        if (!detail::finite(half) || std::min({half.x,half.y,half.z})<=0)
+            throw std::invalid_argument("invalid collider half extent");
+        const auto [center,rotation] = Impl::rigid_pose(part.pose);
+        boxes.AddShape(JPH::Vec3(center),rotation,new JPH::BoxShape(to_jolt(half),0.0f));
+    }
+    // Build before exchanging so a bad input leaves the previous shape intact.
+    const auto shape = checked_shape(boxes.Create(impl_->scratch));
+    impl_->system.GetBodyInterface().SetShape(id,shape,true,JPH::EActivation::DontActivate);
+}
+
+void PhysicsWorld::move_kinematic_box(std::size_t index, const Mat4& pose)
+{
+    const auto id = impl_->kinematic.at(index);
+    if (id.IsInvalid()) throw std::invalid_argument("removed kinematic body");
+    const auto [center,rotation] = Impl::rigid_pose(pose);
     impl_->queue_platform(id);
-    impl_->system.GetBodyInterface().MoveKinematic(id, to_jolt(center), basis.GetQuaternion().Normalized(), tick_seconds);
+    impl_->system.GetBodyInterface().MoveKinematic(id,center,rotation,tick_seconds);
 }
 
 void PhysicsWorld::remove_kinematic_box(std::size_t index)
