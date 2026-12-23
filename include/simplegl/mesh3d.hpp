@@ -132,7 +132,9 @@ public:
     Renderer3D(Renderer3D&&) = delete;
     Renderer3D& operator=(Renderer3D&&) = delete;
 
-    [[nodiscard]] Mesh3D create_mesh(const MeshData& data);
+    // Related geometry can reuse an existing mesh's texture slots. In that
+    // case leave data.textures empty. Both meshes own the shared images.
+    [[nodiscard]] Mesh3D create_mesh(const MeshData& data, const Mesh3D* texture_source = nullptr);
     void draw(const Mesh3D& mesh, const Mat4& model_view_projection, Color tint = {},
               bool cull_back_faces = false);
     // Requires uploaded normals and an invertible affine model transform.

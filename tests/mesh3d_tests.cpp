@@ -361,7 +361,12 @@ void textured_cutout() {
     quad.textures.push_back({.image = {bytes.begin(), bytes.end()},
         .min_filter = MeshFilter::nearest, .mag_filter = MeshFilter::nearest});
     quad.draw_ranges.push_back({.index_count = 6, .texture = 0, .alpha_cutoff = 0.75f});
-    const auto mesh = scene.create_mesh(quad);
+    auto original = scene.create_mesh(quad);
+    auto variant = quad;
+    variant.textures.clear();
+    const auto mesh = scene.create_mesh(variant, &original);
+    expect_throw<std::invalid_argument>([&] { (void)scene.create_mesh(quad, &original); }, "ambiguous texture ownership");
+    original = {}; // The variant must still sample all four texels.
     std::vector<Color> image(64 * 64);
     renderer.begin();
     scene.draw(mesh, {});

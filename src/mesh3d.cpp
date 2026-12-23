@@ -280,6 +280,15 @@ struct Renderer3DState {
         }
     }
 };
+struct TextureSet {
+    std::shared_ptr<Device> device;
+    std::vector<GLuint> ids;
+    ~TextureSet() {
+        if (device && RenderAccess::make_current_noexcept(device))
+            for (const GLuint id : ids) glDeleteTextures(1, &id);
+    }
+};
+
 struct Mesh3DState {
     struct DrawRange {
         std::uintptr_t index_offset;
@@ -296,7 +305,7 @@ struct Mesh3DState {
     GLuint skin{};
     std::size_t required_joints{};
     GLuint uv{};
-    std::vector<GLuint> textures;
+    std::shared_ptr<TextureSet> textures;
     DrawRange single{};
     std::vector<DrawRange> ranges;
     GLsizei index_count{};
@@ -310,7 +319,6 @@ struct Mesh3DState {
             glDeleteBuffers(1, &normals);
             glDeleteBuffers(1, &skin);
             glDeleteBuffers(1, &uv);
-            for (const GLuint id : textures) glDeleteTextures(1, &id);
         }
     }
 };
@@ -338,7 +346,11 @@ Renderer3D::Renderer3D(Renderer& renderer) : state_(std::make_unique<detail::Ren
 }
 Renderer3D::~Renderer3D() = default;
 
-Mesh3D Renderer3D::create_mesh(const MeshData& data) {
+Mesh3D Renderer3D::create_mesh(const MeshData& data, const Mesh3D* texture_source) {
+    if (texture_source && (!texture_source->state_ || texture_source->state_->device != state_->device ||
+                           !texture_source->state_->textures || !data.textures.empty()))
+        throw std::invalid_argument("expected texture slots from one mesh on the same renderer device");
+    const auto texture_count = texture_source ? texture_source->state_->textures->ids.size() : data.textures.size();
     static_assert(std::is_standard_layout_v<Vertex3D>);
     constexpr auto maximum = static_cast<std::size_t>(std::numeric_limits<GLsizei>::max());
     if (data.vertices.empty() || data.indices.empty() || data.indices.size() % 3 != 0 ||
@@ -364,7 +376,7 @@ Mesh3D Renderer3D::create_mesh(const MeshData& data) {
     for (const auto& range : data.draw_ranges) {
         if (range.first_index != covered || range.index_count == 0 || range.index_count % 3 != 0 ||
             range.index_count > data.indices.size() - covered || !std::isfinite(range.alpha_cutoff) ||
-            (range.texture && (*range.texture >= data.textures.size() || data.texture_coordinates.empty()))) {
+            (range.texture && (*range.texture >= texture_count || data.texture_coordinates.empty()))) {
             throw std::invalid_argument("invalid mesh draw range");
         }
         covered += range.index_count;
@@ -466,13 +478,17 @@ Mesh3D Renderer3D::create_mesh(const MeshData& data) {
         glEnableVertexAttribArray(3);
         glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, sizeof(Vec2), nullptr);
     }
-    mesh->textures.resize(data.textures.size());
-    if (!data.textures.empty()) {
+    if (texture_source) {
+        mesh->textures = texture_source->state_->textures;
+    } else if (!data.textures.empty()) {
+        mesh->textures = std::make_shared<detail::TextureSet>();
+        mesh->textures->device = mesh->device;
+        mesh->textures->ids.resize(texture_count);
         GLint maximum_texture_size = 0;
         glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maximum_texture_size);
         glActiveTexture(GL_TEXTURE0);
         for (std::size_t i = 0; i < data.textures.size(); ++i) {
-            upload_texture(mesh->textures[i], data.textures[i], maximum_texture_size);
+            upload_texture(mesh->textures->ids[i], data.textures[i], maximum_texture_size);
         }
     }
     if (data.draw_ranges.empty()) {
@@ -483,7 +499,7 @@ Mesh3D Renderer3D::create_mesh(const MeshData& data) {
         for (const auto& range : data.draw_ranges) {
             const auto indices = std::span(data.indices).subspan(range.first_index, range.index_count);
             *ranges++ = {range.first_index * index_size, static_cast<GLsizei>(range.index_count),
-                         range.texture ? mesh->textures[*range.texture] : 0u, range.alpha_cutoff,
+                         range.texture ? mesh->textures->ids[*range.texture] : 0u, range.alpha_cutoff,
                          range_bounds(data, indices)};
         }
     }
