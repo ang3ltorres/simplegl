@@ -352,6 +352,18 @@ void textured_cutout() {
     color_is(pixel(image, 16, 48), blue, "texture bottom-left");
     color_is(pixel(image, 48, 48), {0, 0, 0, 255}, "alpha cutout leaves the clear color");
     renderer.end();
+
+    quad.textures[0].process_rgba = [](std::span<unsigned char> pixels) {
+        for (std::size_t i = 0; i < pixels.size(); i += 4)
+            std::swap(pixels[i], pixels[i + 2]);
+    };
+    const auto swapped = scene.create_mesh(quad);
+    renderer.begin();
+    scene.draw(swapped, {});
+    renderer.read_pixels(image);
+    color_is(pixel(image, 16, 16), blue, "process decoded texture before upload");
+    color_is(pixel(image, 48, 48), {0, 0, 0, 255}, "processed cutout keeps alpha");
+    renderer.end();
 }
 }
 

@@ -33,6 +33,8 @@ struct MeshTexture {
     MeshWrap wrap_t{MeshWrap::repeat};
     MeshFilter min_filter{MeshFilter::linear_mipmap_linear};
     MeshFilter mag_filter{MeshFilter::linear};
+    // Optional in-place transform of tightly packed RGBA8 before upload and mip generation.
+    void (*process_rgba)(std::span<unsigned char> pixels){};
 };
 
 struct MeshDrawRange {
