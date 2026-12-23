@@ -136,11 +136,12 @@ public:
     void draw(const Mesh3D& mesh, const Mat4& model_view_projection, Color tint = {},
               bool cull_back_faces = false);
     // Requires uploaded normals and an invertible affine model transform.
+    // texture_offset scrolls normalized UVs without changing the mesh.
     // Ordered screen-door fade from solid (0) to fully dissolved (1).
     void draw_lit(const Mesh3D& mesh, const Mat4& model, const Mat4& view_projection,
                   Vec3 eye, const PhongLighting& light = {}, Color tint = {},
                   bool cull_back_faces = false, const std::optional<DistanceFog>& fog = std::nullopt,
-                  std::span<const Mat4> palette = {}, float dissolve = 0);
+                  std::span<const Mat4> palette = {}, float dissolve = 0, Vec2 texture_offset = {});
 
 private:
     std::unique_ptr<detail::Renderer3DState> state_;

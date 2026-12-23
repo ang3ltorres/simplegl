@@ -48,6 +48,7 @@ uniform mat4 bones[48];
 uniform mat4 mvp;
 uniform mat4 model;
 uniform mat3 normal_transform;
+uniform vec2 texture_offset;
 uniform vec3 tint;
 uniform vec3 eye;
 uniform vec3 toward_light;
@@ -59,7 +60,7 @@ out highp vec3 eye_offset;
 out mediump float opacity;
 out mediump vec3 vertex_color;
 void main() {
-    uv = texcoord;
+    uv = texcoord + texture_offset;
     opacity = color.a;
     vec4 p = vec4(position, 1.0);
     vec3 n = normal;
@@ -235,7 +236,7 @@ namespace detail {
 struct Renderer3DState {
     struct LitProgram {
         GLuint id{};
-        GLint dissolve{}, mvp{}, model{}, normal{}, tint{}, eye{}, direction{}, color{}, phong{}, textured{}, cutoff{};
+        GLint texture_offset{}, dissolve{}, mvp{}, model{}, normal{}, tint{}, eye{}, direction{}, color{}, phong{}, textured{}, cutoff{};
         GLint fog_range{}, fog_color{}, bones{};
     };
     std::shared_ptr<Device> device;
@@ -255,6 +256,7 @@ struct Renderer3DState {
         if (skinned) shader.insert(shader.find('\n') + 1, "#define SKINNED\n");
         lit.id = RenderAccess::compile_program(shader.c_str(), fragment_shader);
         if (skinned) lit.bones = glGetUniformLocation(lit.id, "bones[0]");
+        lit.texture_offset = glGetUniformLocation(lit.id, "texture_offset");
         lit.dissolve = glGetUniformLocation(lit.id, "dissolve");
         lit.mvp = glGetUniformLocation(lit.id, "mvp");
         lit.model = glGetUniformLocation(lit.id, "model");
@@ -542,8 +544,11 @@ void Renderer3D::draw(const Mesh3D& mesh, const Mat4& mvp, Color tint, bool cull
 
 void Renderer3D::draw_lit(const Mesh3D& mesh, const Mat4& model, const Mat4& view_projection,
                           Vec3 eye, const PhongLighting& light, Color tint, bool cull_back_faces,
-                          const std::optional<DistanceFog>& fog, std::span<const Mat4> palette, float dissolve) {
+                          const std::optional<DistanceFog>& fog, std::span<const Mat4> palette, float dissolve,
+                          Vec2 texture_offset) {
     if (!mesh.state_ || !mesh.state_->normals) throw std::invalid_argument("lit drawing requires mesh normals");
+    if (!std::isfinite(texture_offset.x) || !std::isfinite(texture_offset.y))
+        throw std::invalid_argument("texture offset must be finite");
     const auto& m = model.values;
     if (m[3] != 0 || m[7] != 0 || m[11] != 0 || m[15] != 1) {
         throw std::invalid_argument("lit model matrix must be affine");
@@ -568,6 +573,7 @@ void Renderer3D::draw_lit(const Mesh3D& mesh, const Mat4& model, const Mat4& vie
     state_->submit(mesh.state_.get(), mvp, cull_back_faces, normal.mirrored, lit.textured, lit.cutoff, [&] {
         glUseProgram(lit.id);
         glUniform1f(lit.dissolve, dissolve);
+        glUniform2f(lit.texture_offset, texture_offset.x, texture_offset.y);
         if (!palette.empty())
             glUniformMatrix4fv(lit.bones, static_cast<GLsizei>(palette.size()), GL_FALSE, palette[0].values.data());
         glUniformMatrix4fv(lit.mvp, 1, GL_FALSE, mvp.values.data());

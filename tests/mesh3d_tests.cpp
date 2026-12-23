@@ -372,6 +372,21 @@ void textured_cutout() {
     color_is(pixel(image, 48, 48), {0, 0, 0, 255}, "alpha cutout leaves the clear color");
     renderer.end();
 
+    quad.normals.assign(4, Vec3{0,0,1});
+    const auto belt = scene.create_mesh(quad);
+    const PhongLighting flat{.ambient=1, .diffuse=0, .specular=0};
+    renderer.begin();
+    scene.draw_lit(belt, {}, {}, {0,0,1}, flat, {}, false, {}, {}, 0, {0,.5f});
+    renderer.read_pixels(image);
+    color_is(pixel(image, 16, 16), blue, "offset textured surface");
+    color_is(pixel(image, 16, 48), red, "offset wraps with sampler");
+    renderer.end();
+    renderer.begin();
+    scene.draw_lit(belt, {}, {}, {0,0,1}, flat);
+    renderer.read_pixels(image);
+    color_is(pixel(image, 16, 16), red, "offset resets on next draw");
+    renderer.end();
+
     quad.textures[0].process_rgba = [](std::span<unsigned char> pixels) {
         for (std::size_t i = 0; i < pixels.size(); i += 4)
             std::swap(pixels[i], pixels[i + 2]);
