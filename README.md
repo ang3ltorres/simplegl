@@ -18,6 +18,13 @@ lighting with Gouraud shading, depth testing, camera matrices, and glTF 2.0
 loading with fastgltf.
 The core's optional physics support provides a Jolt-based capsule controller,
 static mesh collision, and a moving lift through `<simplegl/physics.hpp>`.
+Kinematic boxes accept full rigid transforms for tilting platforms.
+`SpringBody` simulates a box suspended at its local origin on six damped axes.
+Apply an impulse at the contact point, advance the world, and multiply the
+interpolated result into the parent transform. These local bodies are isolated
+from contacts and ray tests. Their mass, dimensions and the offset of the
+impulse determine translation and rotation. Release them after `active()`
+becomes false if the effect occurs infrequently.
 
 Textures also accept decoded RGBA8 buffers, so applications can supply other
 image formats through their own

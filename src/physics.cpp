@@ -20,6 +20,7 @@
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/Physics/Constraints/SwingTwistConstraint.h>
+#include <Jolt/Physics/Constraints/SixDOFConstraint.h>
 #include <Jolt/RegisterTypes.h>
 
 #include <algorithm>
@@ -38,7 +39,8 @@ constexpr JPH::ObjectLayer terrain_layer = 0;
 constexpr JPH::ObjectLayer moving_layer = 1;
 constexpr JPH::ObjectLayer no_ray_layer = 2;
 constexpr JPH::ObjectLayer debris_layer = 3;
-constexpr JPH::uint layer_count = 4;
+constexpr JPH::ObjectLayer spring_layer = 4;
+constexpr JPH::uint layer_count = 5;
 
 struct RayExclusions final : JPH::BodyFilter {
     const std::vector<JPH::BodyID>& boxes;
@@ -55,7 +57,7 @@ struct RayExclusions final : JPH::BodyFilter {
 };
 
 struct RayLayers final : JPH::ObjectLayerFilter {
-    bool ShouldCollide(JPH::ObjectLayer layer) const override { return layer != no_ray_layer && layer != debris_layer; }
+    bool ShouldCollide(JPH::ObjectLayer layer) const override { return layer == terrain_layer || layer == moving_layer; }
 };
 constexpr float tick_seconds = 1.0f / PhysicsWorld::ticks_per_second;
 constexpr float jump_speed = 4.5f;
@@ -196,6 +198,7 @@ struct PhysicsWorld::Impl
     unsigned lift_tick{};
     Vec3 previous_lift, current_lift;
     std::vector<DynamicBox> boxes;
+    std::vector<DynamicBox*> springs;
     std::vector<Debris::State*> effects;
     void update_effects();
     std::vector<JPH::BodyID> kinematic;
@@ -208,6 +211,7 @@ struct PhysicsWorld::Impl
         broad_layers.MapObjectToBroadPhaseLayer(moving_layer, JPH::BroadPhaseLayer(1));
         broad_layers.MapObjectToBroadPhaseLayer(no_ray_layer, JPH::BroadPhaseLayer(1));
         broad_layers.MapObjectToBroadPhaseLayer(debris_layer, JPH::BroadPhaseLayer(2));
+        broad_layers.MapObjectToBroadPhaseLayer(spring_layer, JPH::BroadPhaseLayer(3));
         collision_pairs.EnableCollision(debris_layer, terrain_layer);
         collision_pairs.EnableCollision(no_ray_layer, moving_layer);
         collision_pairs.EnableCollision(terrain_layer, moving_layer);
@@ -314,7 +318,7 @@ struct PhysicsWorld::Impl
 
         for (auto* actor : characters) advance(*actor);
         // Advance platforms once after all characters have sampled their velocities.
-        if ((has_lift || !effects.empty() || !boxes.empty() || !moving_platforms.empty()) &&
+        if ((has_lift || !effects.empty() || !springs.empty() || !boxes.empty() || !moving_platforms.empty()) &&
             system.Update(tick_seconds, 1, &scratch, &jobs) != JPH::EPhysicsUpdateError::None)
         {
             throw std::runtime_error("physics step exceeded its contact or body-pair limits");
@@ -327,6 +331,10 @@ struct PhysicsWorld::Impl
         moving_platforms.clear();
 
         if (!effects.empty()) update_effects();
+        for (auto* box : springs) {
+            box->previous = box->current;
+            bodies.GetPositionAndRotation(box->body, box->current.center, box->current.rotation);
+        }
         if (has_lift) current_lift = from_jolt(bodies.GetPosition(lift));
         for (auto& box : boxes) {
             box.previous = box.current;
@@ -565,6 +573,26 @@ void PhysicsWorld::move_kinematic_box(std::size_t index, Vec3 center, float yaw)
         JPH::Quat::sRotation(JPH::Vec3::sAxisY(), yaw), tick_seconds);
 }
 
+void PhysicsWorld::move_kinematic_box(std::size_t index, const Mat4& pose)
+{
+    const auto id = impl_->kinematic.at(index);
+    const auto& m = pose.values;
+    const Vec3 center{m[12],m[13],m[14]};
+    const Vec3 x{m[0],m[1],m[2]}, y{m[4],m[5],m[6]}, z{m[8],m[9],m[10]};
+    if (id.IsInvalid() || !detail::finite(center) || !detail::finite(x) || !detail::finite(y) ||
+        !detail::finite(z) || std::abs(dot(x,x)-1)>.001f || std::abs(dot(y,y)-1)>.001f ||
+        std::abs(dot(z,z)-1)>.001f || std::abs(dot(x,y))>.001f || std::abs(dot(y,z))>.001f ||
+        std::abs(dot(x,z))>.001f || dot(cross(x,y),z)<.999f)
+        throw std::invalid_argument("expected a rigid kinematic pose and live body");
+    auto basis = JPH::Mat44::sIdentity();
+    basis.SetAxisX(to_jolt(x));
+    basis.SetAxisY(to_jolt(y));
+    basis.SetAxisZ(to_jolt(z));
+    auto& platforms = impl_->moving_platforms;
+    if (std::ranges::find(platforms, id) == platforms.end()) platforms.push_back(id);
+    impl_->system.GetBodyInterface().MoveKinematic(id, to_jolt(center), basis.GetQuaternion().Normalized(), tick_seconds);
+}
+
 void PhysicsWorld::remove_kinematic_box(std::size_t index)
 {
     auto& id = impl_->kinematic.at(index);
@@ -696,6 +724,74 @@ static Mat4 interpolated_box(const auto& box, float interpolation)
     const auto z = rotation.RotateAxisZ();
     return {{x.GetX(), x.GetY(), x.GetZ(), 0, y.GetX(), y.GetY(), y.GetZ(), 0,
         z.GetX(), z.GetY(), z.GetZ(), 0, center.x, center.y, center.z, 1}};
+}
+
+struct SpringBody::State {
+    std::shared_ptr<PhysicsWorld::Impl> scene;
+    PhysicsWorld::Impl::DynamicBox box;
+    JPH::Ref<JPH::SixDOFConstraint> spring;
+
+    ~State() {
+        if (box.body.IsInvalid()) return;
+        std::erase(scene->springs, &box);
+        if (spring) scene->system.RemoveConstraint(spring);
+        spring = nullptr;
+        auto& bodies = scene->system.GetBodyInterface();
+        bodies.RemoveBody(box.body);
+        bodies.DestroyBody(box.body);
+    }
+};
+
+SpringBody::SpringBody(PhysicsWorld& world, Vec3 half, float mass, float frequency, float damping) :
+    state_(std::make_unique<State>())
+{
+    if (!detail::finite(half) || std::min({half.x,half.y,half.z}) <= 0 || !std::isfinite(mass) ||
+        mass <= 0 || !std::isfinite(damping) || damping < 0 ||
+        !(frequency > 0 && frequency < 0.5f * PhysicsWorld::ticks_per_second))
+        throw std::invalid_argument("invalid spring body dimensions, mass or spring settings");
+
+    auto& state = *state_;
+    state.scene = world.impl_;
+    auto& system = state.scene->system;
+    auto& bodies = system.GetBodyInterface();
+    const auto zero = JPH::RVec3::sZero();
+    const auto identity = JPH::Quat::sIdentity();
+    const JPH::ShapeRefC shape = new JPH::BoxShape(to_jolt(half), 0);
+    JPH::BodyCreationSettings settings(shape,zero,identity,JPH::EMotionType::Dynamic,spring_layer);
+    settings.mGravityFactor = 0;
+    settings.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
+    settings.mMassPropertiesOverride.mMass = mass;
+    const auto id = bodies.CreateAndAddBody(settings,JPH::EActivation::DontActivate);
+    if (id.IsInvalid()) throw std::runtime_error("spring body capacity exceeded");
+    state.box = {id,{zero,identity},{zero,identity}};
+
+    // A fixed world anchor in local space keeps the spring independent of
+    // locomotion. No extra kinematic anchor body is needed for each spring.
+    JPH::SixDOFConstraintSettings joint;
+    for (auto& motor : joint.mMotorSettings) motor = JPH::MotorSettings(frequency,damping);
+    state.spring = static_cast<JPH::SixDOFConstraint*>(bodies.CreateConstraint(&joint,JPH::BodyID(),id));
+    for (int axis = 0; axis < JPH::SixDOFConstraint::EAxis::Num; ++axis)
+        state.spring->SetMotorState(static_cast<JPH::SixDOFConstraint::EAxis>(axis),JPH::EMotorState::Position);
+    system.AddConstraint(state.spring);
+    state.scene->springs.push_back(&state.box);
+}
+
+SpringBody::~SpringBody() = default;
+
+void SpringBody::apply_impulse(Vec3 impulse, Vec3 point)
+{
+    if (!detail::finite(impulse) || !detail::finite(point)) throw std::invalid_argument("nonfinite spring impulse");
+    state_->scene->system.GetBodyInterface().AddImpulse(state_->box.body,to_jolt(impulse),to_jolt(point));
+}
+
+Mat4 SpringBody::transform(float interpolation) const
+{
+    return interpolated_box(state_->box, interpolation);
+}
+
+bool SpringBody::active() const
+{
+    return state_->scene->system.GetBodyInterface().IsActive(state_->box.body);
 }
 
 Mat4 PhysicsWorld::box_transform(std::size_t index, float interpolation) const

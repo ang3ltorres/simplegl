@@ -62,6 +62,25 @@ private:
     std::unique_ptr<State> state_;
 };
 
+// A rigid body suspended about its local origin by a six-axis spring.
+// Uses Jolt inertia and impulses, but never collides or appears in scene rays.
+// Apply the resulting local displacement to a mount, hull or other moving frame.
+class SpringBody final {
+public:
+    SpringBody(PhysicsWorld& world, Vec3 half_extent, float mass, float frequency, float damping_ratio);
+    ~SpringBody();
+    SpringBody(const SpringBody&) = delete;
+    SpringBody& operator=(const SpringBody&) = delete;
+    // Impulse in N s, point relative to the resting center, in mount coordinates.
+    void apply_impulse(Vec3 impulse, Vec3 point = {});
+    [[nodiscard]] Mat4 transform(float interpolation = 1) const;
+    [[nodiscard]] bool active() const;
+
+private:
+    struct State;
+    std::unique_ptr<State> state_;
+};
+
 // A walking capsule registered in one world for its lifetime.
 class Character final {
 public:
@@ -127,6 +146,8 @@ public:
     void set_kinematic_pose(std::size_t index, Vec3 center, float yaw);
     // Move over the next physics tick so riders inherit translation and rotation.
     void move_kinematic_box(std::size_t index, Vec3 center, float yaw);
+    // Full rigid transform for moving platforms that pitch and roll.
+    void move_kinematic_box(std::size_t index, const Mat4& pose);
     void remove_kinematic_box(std::size_t index);
 
     // The returned index identifies the box for the lifetime of this world.
@@ -136,6 +157,7 @@ public:
 private:
     friend class Character;
     friend class Debris;
+    friend class SpringBody;
     PhysicsWorld(const MeshData& map, std::optional<Vec3> spawn, const TrainingCourse* course, unsigned capacity = 32);
     Character& primary() const;
     struct Impl;

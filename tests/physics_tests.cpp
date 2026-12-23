@@ -64,6 +64,27 @@ int main() {
     if (other.capsule() != small || std::abs(other.feet().y - feet.y) > 0.01f)
         throw std::runtime_error("shared shape changed during resize");
 
+    // A local spring follows the 60 Hz step even without a dynamic box,
+    // moving platform or debris. An off-center shot must rotate and translate.
+    for (int i = 0; i < 40; ++i) {
+        SpringBody mount(world, {1,0.7f,2}, 100, 3, .54f);
+        if (mount.active()) throw std::runtime_error("spring woke without an impulse");
+        if (world.cast_ray({0,1,0},{0,-.8f,0})) throw std::runtime_error("ray hit a local spring");
+        mount.apply_impulse({0,0,250}, {0,1,0});
+        world.step();
+        if (mount.transform(0).values[14] != 0 || mount.transform().values[14] <= 0 ||
+            mount.transform().values[6] <= 0) throw std::runtime_error("off-center spring impulse lost");
+        for (int t = 0; t < 120; ++t) world.step();
+        if (mount.active() || std::abs(mount.transform().values[14]) > .001f)
+            throw std::runtime_error("spring failed to settle");
+    }
+    const auto tilted = world.add_kinematic_box({0,3,0},{1,.1f,1});
+    world.move_kinematic_box(tilted, translation({0,3,0})*rotation_x(.24f));
+    world.step();
+    const auto north = world.cast_ray({0,5,-.6f},{0,-3,0});
+    const auto south = world.cast_ray({0,5,.6f},{0,-3,0});
+    if (!north || !south || *north>=*south) throw std::runtime_error("tilted box collision is flat");
+    world.remove_kinematic_box(tilted);
     // Detached bodies collide with terrain without taking part in gameplay rays.
     DebrisPart root;
     root.pose.values[13] = 2;
