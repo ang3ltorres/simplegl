@@ -80,7 +80,7 @@ if(SIMPLEGL_BUILD_PHYSICS)
 endif()
 
 if(SIMPLEGL_BUILD_3D)
-    add_library(simplegl_3d STATIC src/mesh3d.cpp src/math3d.cpp src/gltf.cpp)
+    add_library(simplegl_3d STATIC src/mesh3d.cpp src/math3d.cpp src/height_field.cpp src/gltf.cpp)
     add_library(simplegl::three_d ALIAS simplegl_3d)
     set_target_properties(simplegl_3d PROPERTIES EXPORT_NAME three_d)
     target_link_libraries(simplegl_3d PUBLIC simplegl::simplegl PRIVATE PkgConfig::GLES fastgltf::fastgltf)

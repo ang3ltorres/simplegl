@@ -1,4 +1,5 @@
 #include <simplegl/mesh3d.hpp>
+#include <simplegl/height_field.hpp>
 
 #include <array>
 #include <cmath>
@@ -35,6 +36,24 @@ std::array<float, 4> transform(const Mat4& matrix, std::array<float, 4> point) {
         for (std::size_t column = 0; column < 4; ++column) result[row] += matrix.values[column * 4 + row] * point[column];
     }
     return result;
+}
+
+void height_field() {
+    expect_throw<std::invalid_argument>([] { HeightField({},2,2,1,{1,2,3}); }, "sample count");
+    expect_throw<std::invalid_argument>([] { HeightField({},2,2,0,{1,2,3,4}); }, "cell size");
+    HeightField hill({-1,2,3},3,2,2,{4,0,0, 0,4,0});
+    expect(near(hill.height(0,4),6) && near(hill.height(0,3),4), "triangle interpolation");
+    expect(near(hill.height(4,6),2), "height clamps at edge");
+    const auto mesh = hill.mesh();
+    expect(mesh.vertices.size()==6 && mesh.indices.size()==12, "indexed height field");
+    expect(mesh.bounds.min==Vec3{-1,2,3} && mesh.bounds.max==Vec3{3,6,5}, "height bounds");
+    expect(near(hill.cast_ray({0,10,4},{0,-8,0}).value_or(-1),.5f), "vertical ray");
+    expect(near(hill.cast_ray({-1,5,5},{2,0,-2}).value_or(-1),.375f), "first diagonal hit");
+    expect(near(hill.cast_ray({1,5,3},{-2,0,2}).value_or(-1),.375f), "reverse hit");
+    expect(near(hill.cast_ray({-3,4,3},{6,0,0}).value_or(-1),.5f), "ray enters grid");
+    expect(!hill.cast_ray({4,10,5},{0,-8,0}), "reject outside grid");
+    expect(!hill.cast_ray({0,8,4},{0,-1,0}), "reject short ray");
+    expect(hill.cast_ray({3,2,5},{}) == 0.f, "touch at corner");
 }
 
 void math_and_loader() {
@@ -371,6 +390,7 @@ int main() {
     static_assert(!std::is_copy_constructible_v<Mesh3D>);
     static_assert(std::is_nothrow_move_constructible_v<Mesh3D>);
     try {
+        height_field();
         math_and_loader();
         phong_gouraud();
         animated_triangle();
