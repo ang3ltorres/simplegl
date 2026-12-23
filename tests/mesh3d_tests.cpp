@@ -217,6 +217,25 @@ void depth_and_pipeline() {
     color_is(pixel(image, 32, 45), {128, 0, 0, 255}, "3D tint and pipeline reactivation");
     renderer.end();
 
+    renderer.begin();
+    scene.draw(back, {});
+    scene.draw(front, {}, {255,255,255,128}, false, Blend::alpha);
+    renderer.read_pixels(image);
+    color_is(pixel(image, 32, 32), {128,0,127,255}, "3D alpha overlay");
+    scene.draw(front, {}, {255,255,255,64}, false, Blend::additive);
+    renderer.read_pixels(image);
+    color_is(pixel(image, 32, 32), {192,0,127,255}, "glow reads depth without writing it");
+    renderer.clear_depth();
+    scene.draw(back, {}, {}, false, Blend::additive);
+    scene.draw(front, {});
+    scene.draw(back, {}, {}, false, Blend::additive);
+    renderer.read_pixels(image);
+    color_is(pixel(image, 32, 32), red, "opaque depth occludes glow");
+    renderer.fill_rect({0, 0, 64, 64}, yellow);
+    renderer.read_pixels(image);
+    color_is(pixel(image, 32, 32), yellow, "2D blending restored after glow");
+    renderer.end();
+
     renderer.set_clip(PixelRect{0, 0, 4, 4});
     renderer.begin();
     scene.draw(front, {});

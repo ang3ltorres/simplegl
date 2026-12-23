@@ -135,8 +135,10 @@ public:
     // Related geometry can reuse an existing mesh's texture slots. In that
     // case leave data.textures empty. Both meshes own the shared images.
     [[nodiscard]] Mesh3D create_mesh(const MeshData& data, const Mesh3D* texture_source = nullptr);
+    // Blended draws depth-test against opaque geometry without writing depth.
+    // Submit them after opaque surfaces, alpha draws in back-to-front order.
     void draw(const Mesh3D& mesh, const Mat4& model_view_projection, Color tint = {},
-              bool cull_back_faces = false);
+              bool cull_back_faces = false, Blend blend = Blend::opaque);
     // Requires uploaded normals and an invertible affine model transform.
     // texture_offset scrolls normalized UVs without changing the mesh.
     // Ordered screen-door fade from solid (0) to fully dissolved (1).

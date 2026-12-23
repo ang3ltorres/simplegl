@@ -21,7 +21,7 @@ precision highp float;
 layout(location = 0) in vec3 position;
 layout(location = 1) in vec4 color;
 uniform mat4 mvp;
-uniform vec3 tint;
+uniform vec4 tint;
 layout(location = 3) in vec2 texcoord;
 out highp vec2 uv;
 out highp vec3 eye_offset;
@@ -32,7 +32,7 @@ void main() {
     eye_offset = vec3(0.0);
     opacity = color.a;
     gl_Position = mvp * vec4(position, 1.0);
-    vertex_color = color.rgb * tint;
+    vertex_color = color.rgb * tint.rgb;
 }
 )glsl";
 constexpr const char* lit_vertex_shader = R"glsl(#version 300 es
@@ -95,6 +95,9 @@ in mediump vec3 vertex_color;
 in mediump float opacity;
 in highp vec2 uv;
 in highp vec3 eye_offset;
+#ifdef UNLIT
+uniform highp vec4 tint;
+#endif
 uniform sampler2D base_image;
 uniform bool textured;
 uniform float alpha_cutoff;
@@ -116,7 +119,12 @@ void main() {
         highp float fog = smoothstep(fog_range.x, fog_range.y, length(eye_offset));
         color = mix(color, fog_color, fog);
     }
+#ifdef UNLIT
+    float alpha = tint.a < 0.0 ? 1.0 : tint.a * texel.a * opacity;
+    output_color = vec4(color, alpha);
+#else
     output_color = vec4(color, 1.0);
+#endif
 }
 )glsl";
 
@@ -246,7 +254,8 @@ struct Renderer3DState {
     LitProgram regular, animated;
 
     void submit(const Mesh3DState* mesh, const Mat4& mvp, bool cull, bool mirrored,
-                GLint textured_location, GLint cutoff_location, auto setup, std::span<const Mat4> palette = {});
+                GLint textured_location, GLint cutoff_location, auto setup, std::span<const Mat4> palette = {},
+                Blend blend = Blend::opaque);
 
     void init_lit(bool skinned) {
         auto& lit = skinned ? animated : regular;
@@ -337,7 +346,9 @@ Renderer3D::Renderer3D(Renderer& renderer) : state_(std::make_unique<detail::Ren
     auto device = detail::RenderAccess::device(renderer);
     detail::RenderAccess::make_current(device);
     state_->device = std::move(device);
-    state_->program = detail::RenderAccess::compile_program(vertex_shader, fragment_shader);
+    std::string shader(fragment_shader);
+    shader.insert(shader.find('\n') + 1, "#define UNLIT\n");
+    state_->program = detail::RenderAccess::compile_program(vertex_shader, shader.c_str());
     state_->mvp_uniform = glGetUniformLocation(state_->program, "mvp");
     state_->tint_uniform = glGetUniformLocation(state_->program, "tint");
     state_->textured_uniform = glGetUniformLocation(state_->program, "textured");
@@ -508,7 +519,7 @@ Mesh3D Renderer3D::create_mesh(const MeshData& data, const Mesh3D* texture_sourc
 }
 
 void detail::Renderer3DState::submit(const Mesh3DState* mesh, const Mat4& mvp, bool cull, bool mirrored,
-                                     GLint textured_location, GLint cutoff_location, auto setup, std::span<const Mat4> palette) {
+                                     GLint textured_location, GLint cutoff_location, auto setup, std::span<const Mat4> palette, Blend blend) {
     if (!mesh || mesh->device != device) {
         throw std::invalid_argument("3D mesh is empty or belongs to another graphics context");
     }
@@ -516,7 +527,7 @@ void detail::Renderer3DState::submit(const Mesh3DState* mesh, const Mat4& mvp, b
     const auto ranges = mesh->ranges.empty() ? std::span(&mesh->single, 1) : std::span(mesh->ranges);
     const auto visible = [&](const auto& range) { return frustum.visible(range.bounds, palette); };
     auto first = std::ranges::find_if(ranges, visible);
-    RenderAccess::prepare_3d(device, first != ranges.end(), cull, mirrored);
+    RenderAccess::prepare_3d(device, first != ranges.end(), cull, mirrored, blend);
     if (first == ranges.end()) return;
 
     setup();
@@ -549,13 +560,16 @@ void detail::Renderer3DState::submit(const Mesh3DState* mesh, const Mat4& mvp, b
     }
 }
 
-void Renderer3D::draw(const Mesh3D& mesh, const Mat4& mvp, Color tint, bool cull_back_faces) {
+void Renderer3D::draw(const Mesh3D& mesh, const Mat4& mvp, Color tint, bool cull_back_faces, Blend blend) {
+    if (blend != Blend::opaque && blend != Blend::alpha && blend != Blend::additive)
+        throw std::invalid_argument("invalid 3D blend mode");
     state_->submit(mesh.state_.get(), mvp, cull_back_faces, false,
                    state_->textured_uniform, state_->cutoff_uniform, [&] {
         glUseProgram(state_->program);
         glUniformMatrix4fv(state_->mvp_uniform, 1, GL_FALSE, mvp.values.data());
-        upload_color(state_->tint_uniform, tint);
-    });
+        glUniform4f(state_->tint_uniform, tint.r * channel, tint.g * channel, tint.b * channel,
+                    blend == Blend::opaque ? -1.f : tint.a * channel);
+    }, {}, blend);
 }
 
 void Renderer3D::draw_lit(const Mesh3D& mesh, const Mat4& model, const Mat4& view_projection,

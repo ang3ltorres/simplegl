@@ -200,6 +200,8 @@ struct Device {
     bool vsync{};
     bool depth_enabled{};
     bool pipeline_3d{};
+    Blend mesh_blend{Blend::opaque};
+    bool depth_writable() const noexcept { return pipeline_3d && mesh_blend == Blend::opaque; }
     bool culling{};
     bool clockwise{};
     RenderTextureState* target{}; // Non-owning; target destruction safely detaches.
@@ -247,7 +249,7 @@ struct Device {
         }
         glClear(buffers);
         // 3D draw always enables writes; 2D never writes depth.
-        glDepthMask(pipeline_3d ? GL_TRUE : GL_FALSE);
+        glDepthMask(depth_writable() ? GL_TRUE : GL_FALSE);
     }
 
     ~Device() {
@@ -564,7 +566,7 @@ bool RenderAccess::make_current_noexcept(const std::shared_ptr<Device>& device) 
     assert(SDL_IsMainThread());
     return SDL_GL_GetCurrentContext() == device->context || SDL_GL_MakeCurrent(device->window, device->context);
 }
-void RenderAccess::prepare_3d(const std::shared_ptr<Device>& device, bool visible, bool cull, bool mirrored) {
+void RenderAccess::prepare_3d(const std::shared_ptr<Device>& device, bool visible, bool cull, bool mirrored, Blend blend) {
     device->require_frame();
     if (!device->target_has_depth()) throw std::logic_error("3D drawing requires a target with depth_buffer=true");
     if (!visible) return;
@@ -574,12 +576,23 @@ void RenderAccess::prepare_3d(const std::shared_ptr<Device>& device, bool visibl
         const auto size = device->target_size();
         glViewport(0, 0, size.width, size.height);
         glDisable(GL_SCISSOR_TEST);
-        glDisable(GL_BLEND);
         glEnable(GL_DEPTH_TEST);
         glDepthFunc(GL_LESS);
-        glDepthMask(GL_TRUE);
         // Both begin() and the 2D pipeline disable face culling.
         device->culling = false;
+    }
+    if (!device->pipeline_3d || device->mesh_blend != blend) {
+        if (blend == Blend::opaque) {
+            glDisable(GL_BLEND);
+            glDepthMask(GL_TRUE);
+        } else {
+            glEnable(GL_BLEND);
+            glDepthMask(GL_FALSE);
+            glBlendEquation(GL_FUNC_ADD);
+            const GLenum dst = blend == Blend::alpha ? GL_ONE_MINUS_SRC_ALPHA : GL_ONE;
+            glBlendFuncSeparate(GL_SRC_ALPHA, dst, GL_ONE, dst);
+        }
+        device->mesh_blend = blend;
         device->pipeline_3d = true;
     }
     if (device->culling != cull) {
@@ -820,7 +833,7 @@ void Renderer::clear_depth() {
     glDepthMask(GL_TRUE);
     glClearDepthf(1.0f);
     glClear(GL_DEPTH_BUFFER_BIT);
-    glDepthMask(device_->pipeline_3d ? GL_TRUE : GL_FALSE);
+    glDepthMask(device_->depth_writable() ? GL_TRUE : GL_FALSE);
 }
 
 void Renderer::end() {
