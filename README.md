@@ -1,6 +1,6 @@
 # simplegl
 
-A small C++20 2D rendering library for **Linux**, built with **GCC/G++**,
+A small C++20 2D and 3D rendering library for **Linux**, built with **GCC/G++**,
 **SDL3**, **EGL**, and **OpenGL ES 3.0**. The renderer uses only ES 3.0 features
 and GLSL ES `#version 300 es`, even when a driver provides a newer context.
 
@@ -238,6 +238,27 @@ The capsules collide with each other and ride moving platforms. Use
 An optional second argument supplies authoritative capsule dimensions without
 a local clearance check. Calling `move()` or `respawn()` resumes local simulation.
 
+With physics or 3D enabled, the core also includes matrix transforms and
+a regular height field in `<simplegl/height_field.hpp>`. Samples are relative to
+the origin, in rows of increasing Z with X varying fastest. The collision
+mesh, interpolation and ray intersections share a diagonal from the lower
+grid index to the opposite corner of each cell.
+
+```cpp
+simplegl::HeightField ground({-5, 0, -5}, 2, 2, 10, {0, 0, 0, 1});
+simplegl::PhysicsWorld world(ground.mesh());
+const float y = ground.height(0, 0);
+auto hit = ground.cast_ray({0, 5, 0}, {0, -10, 0});
+```
+
+`height` clamps outside the grid. `cast_ray` returns an optional fraction of
+the supplied displacement and stops at the grid edge. Use `world.cast_ray`
+when other physics bodies should participate. Box handles remain unique
+within a world after removal. The reverse lookup checks the live Jolt ID,
+so old exclusion lists cannot hide a replacement object. Set poses directly
+for teleports. Use `move_kinematic_box` with a rigid matrix each fixed tick
+when a character should inherit the motion.
+
 Use `find_package(simplegl CONFIG REQUIRED COMPONENTS physics)` to require
 physics in an installed package. CMake links the bundled Jolt archive through
 the core target. Static linking brings it into executables that use physics.
@@ -359,6 +380,19 @@ renderer.begin();
 scene.draw_lit(lit_mesh, simplegl::rotation_y(0.4f), view_projection, eye);
 renderer.end();
 ```
+
+Use `load_animated_gltf(scene, path, &bind_mesh, true)` for a textured
+character with a CPU copy of the bind pose. When deriving a second mesh
+from that geometry, leave its `textures` array empty and keep the material
+indices and UVs. `scene.create_mesh(part, &character.mesh)` shares the
+uploaded texture set in the same context. Either mesh can be released first.
+
+The last `draw_lit` argument is a normalized UV offset, useful for scrolling
+tracks or belts without a vertex upload. The unlit `draw` overload accepts
+`Blend::alpha` or `Blend::additive` after the culling flag. Render opaque
+geometry first, then translucent faces back to front. These passes keep
+depth testing and leave the depth buffer unchanged. This allows a smoke
+billboard to overlap a flash and still disappear behind a solid wall.
 
 `Mesh3D` is move-only and retains its graphics context. It can outlive the window
 wrapper; all GPU creation, drawing, and destruction use the main thread. Meshes

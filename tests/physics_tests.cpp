@@ -1,4 +1,4 @@
-#include <simplegl/mesh3d.hpp>
+#include <simplegl/height_field.hpp>
 #include <simplegl/physics.hpp>
 
 #include <cmath>
@@ -8,10 +8,8 @@
 using namespace simplegl;
 
 int main() {
-    const MeshData floor{
-        .vertices = {{{-5, 0, -5}}, {{-5, 0, 5}}, {{5, 0, 5}}, {{5, 0, -5}}},
-        .indices = {0, 1, 2, 0, 2, 3},
-    };
+    // Terrain and rigid transforms must also link with the 3D renderer disabled.
+    const MeshData floor = HeightField({-5,0,-5}, 2, 2, 10, {0,0,0,0}).mesh();
     PhysicsWorld world(floor);
     constexpr CharacterCapsule small{0.88f, 0.17f};
     constexpr CharacterCapsule large{2.15f, 0.42f};

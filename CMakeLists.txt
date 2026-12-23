@@ -73,6 +73,12 @@ target_compile_definitions(simplegl PRIVATE STBI_ONLY_PNG STBI_ONLY_JPEG STBI_ON
 set_source_files_properties(src/stb_image_backend.c PROPERTIES COMPILE_OPTIONS -w)
 simplegl_configure(simplegl)
 
+# Matrix transforms and terrain are also used by physics-only clients.
+# Keep them in separate archive members so 2D executables pay no link cost.
+if(SIMPLEGL_BUILD_PHYSICS OR SIMPLEGL_BUILD_3D)
+    target_sources(simplegl PRIVATE src/math3d.cpp src/height_field.cpp)
+endif()
+
 if(SIMPLEGL_BUILD_PHYSICS)
     find_package(Threads REQUIRED)
     target_sources(simplegl PRIVATE src/physics.cpp)
@@ -80,7 +86,7 @@ if(SIMPLEGL_BUILD_PHYSICS)
 endif()
 
 if(SIMPLEGL_BUILD_3D)
-    add_library(simplegl_3d STATIC src/mesh3d.cpp src/math3d.cpp src/height_field.cpp src/gltf.cpp)
+    add_library(simplegl_3d STATIC src/mesh3d.cpp src/gltf.cpp)
     add_library(simplegl::three_d ALIAS simplegl_3d)
     set_target_properties(simplegl_3d PROPERTIES EXPORT_NAME three_d)
     target_link_libraries(simplegl_3d PUBLIC simplegl::simplegl PRIVATE PkgConfig::GLES fastgltf::fastgltf)
