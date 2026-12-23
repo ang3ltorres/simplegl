@@ -697,9 +697,11 @@ MeshData load_mesh(const char* path, const GltfOptions& options, Mat4* root_tran
 }
 } // namespace
 
-AnimatedMesh load_animated_gltf(Renderer3D& renderer, const char* path) {
+AnimatedMesh load_animated_gltf(Renderer3D& renderer, const char* path, MeshData* bind_mesh) {
     AnimatedMesh result;
-    result.mesh = renderer.create_mesh(load_mesh(path, {.load_normals = true}, nullptr, &result));
+    auto data = load_mesh(path, {.load_normals = true}, nullptr, &result);
+    result.mesh = renderer.create_mesh(data);
+    if (bind_mesh) *bind_mesh = std::move(data);
     return result;
 }
 

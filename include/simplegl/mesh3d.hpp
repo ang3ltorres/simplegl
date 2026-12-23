@@ -164,6 +164,8 @@ struct AnimatedMesh {
 
 // One skin, rigid joints, synchronized evenly spaced LINEAR rotation/translation keys.
 // Precompute the joint matrices once. Instances only interpolate and upload a palette.
-[[nodiscard]] AnimatedMesh load_animated_gltf(Renderer3D& renderer, const char* path);
+// Optionally return the bind mesh for deriving alternate geometry without parsing twice.
+[[nodiscard]] AnimatedMesh load_animated_gltf(Renderer3D& renderer, const char* path,
+                                              MeshData* bind_mesh = nullptr);
 
 } // namespace simplegl

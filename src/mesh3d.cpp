@@ -143,7 +143,7 @@ void upload_texture(GLuint& id, const MeshTexture& texture, GLint maximum) {
         simplegl_image_load_rgba_memory(texture.image.data(), size, &width, &height), simplegl_image_free);
     if (!pixels) throw std::runtime_error("could not decode mesh texture");
     if (texture.process_rgba) {
-        texture.process_rgba({pixels.get(), static_cast<std::size_t>(width) * height * 4});
+        texture.process_rgba({pixels.get(), static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4});
     }
     glGenTextures(1, &id);
     glBindTexture(GL_TEXTURE_2D, id);
