@@ -11,6 +11,8 @@
 #include <Jolt/Physics/Collision/BroadPhase/BroadPhaseLayerInterfaceTable.h>
 #include <Jolt/Physics/Collision/BroadPhase/ObjectVsBroadPhaseLayerFilterTable.h>
 #include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Collision/CollideShape.h>
+#include <Jolt/Physics/Collision/ShapeCast.h>
 #include <Jolt/Physics/Collision/ObjectLayerPairFilterTable.h>
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
@@ -161,6 +163,7 @@ struct Character::State {
     Vec3 velocity{};
     bool jump{};
     bool external{};
+    std::size_t slot{};
 };
 
 struct PhysicsWorld::Impl
@@ -181,8 +184,70 @@ struct PhysicsWorld::Impl
     JPH::TempAllocatorImplWithMallocFallback scratch{256 * 1024};
     JPH::JobSystemSingleThreaded jobs{JPH::cMaxPhysicsJobs};
     JPH::PhysicsSystem system;
-    JPH::CharacterVsCharacterCollisionSimple collisions;
-    std::vector<Character::State*> characters;
+    // Shape bounds are invariant between character moves. Check them in a
+    // contiguous array before asking Jolt for the actual contact manifolds.
+    // Sequential updates preserve registration order and see earlier moves.
+    struct CharacterPairs final : JPH::CharacterVsCharacterCollision {
+        struct Entry {
+            Character::State* actor;
+            JPH::AABox bounds;
+        };
+        std::vector<Entry> entries;
+        mutable JPH::CharacterVsCharacterCollisionSimple nearby;
+
+        void refresh(Character::State& actor) {
+            const auto& c = *actor.controller;
+            auto& box = entries[actor.slot].bounds;
+            box = c.GetShape()->GetWorldSpaceBounds(c.GetCenterOfMassTransform().ToMat44(), JPH::Vec3::sOne());
+            // Leave tolerance for the difference between world coordinates
+            // and Jolt's relative coordinates in the narrow phase.
+            box.ExpandBy(JPH::Vec3::sReplicate(c.GetCharacterPadding()+0.001f));
+        }
+
+        void add(Character::State& actor) {
+            actor.slot = entries.size();
+            entries.push_back({&actor,{}});
+            refresh(actor);
+        }
+
+        void remove(const Character::State& actor) {
+            entries.erase(entries.begin()+static_cast<std::ptrdiff_t>(actor.slot));
+            for (auto i = actor.slot; i < entries.size(); ++i) entries[i].actor->slot = i;
+        }
+
+        // ExtendedUpdate also queries at proposed poses, e.g. a step up a
+        // stair. Use its transform and the entire sweep, including padding.
+        bool filter(const JPH::CharacterVirtual* c, JPH::RMat44Arg pose,
+                    float padding, JPH::Vec3Arg sweep) const {
+            auto bounds = c->GetShape()->GetWorldSpaceBounds(pose.ToMat44(), JPH::Vec3::sOne());
+            bounds.ExpandBy(JPH::Vec3::sReplicate(padding));
+            bounds.mMin += JPH::Vec3::sMin(sweep, JPH::Vec3::sZero());
+            bounds.mMax += JPH::Vec3::sMax(sweep, JPH::Vec3::sZero());
+            nearby.mCharacters.clear();
+            for (const auto& entry : entries)
+                if (bounds.Overlaps(entry.bounds) && entry.actor->controller.GetPtr() != c)
+                    nearby.Add(entry.actor->controller);
+            return !nearby.mCharacters.empty();
+        }
+
+        void CollideCharacter(const JPH::CharacterVirtual* c, JPH::RMat44Arg pose,
+            const JPH::CollideShapeSettings& settings, JPH::RVec3Arg offset,
+            JPH::CollideShapeCollector& out) const override {
+            if (filter(c, pose, settings.mMaxSeparationDistance, JPH::Vec3::sZero()))
+                nearby.CollideCharacter(c, pose, settings, offset, out);
+            else out.SetUserData(0);
+        }
+
+        void CastCharacter(const JPH::CharacterVirtual* c, JPH::RMat44Arg pose, JPH::Vec3Arg sweep,
+            const JPH::ShapeCastSettings& settings, JPH::RVec3Arg offset,
+            JPH::CastShapeCollector& out) const override {
+            // Jolt's movement validator may extend the cast beyond fraction
+            // one by the moving character's padding, even for a zero extra radius.
+            if (filter(c, pose, settings.mExtraConvexRadius + c->GetCharacterPadding(), sweep))
+                nearby.CastCharacter(c, pose, sweep, settings, offset, out);
+            else out.SetUserData(0);
+        }
+    } collisions;
     // A bounded cache shares common sizes without retaining every intermediate
     // height used by a continuously resizing character. Jolt retains active shapes.
     struct CachedCapsule {
@@ -276,6 +341,7 @@ struct PhysicsWorld::Impl
         actor.current = actor.previous = actor.spawn;
         actor.velocity = {};
         actor.jump = actor.external = false;
+        collisions.refresh(actor);
     }
 
     void advance(Character::State& actor)
@@ -300,6 +366,7 @@ struct PhysicsWorld::Impl
         actor.jump = false;
         actor.current = from_jolt(character->GetPosition());
         if (actor.current.y < respawn_y) reset_character(actor);
+        else collisions.refresh(actor);
     }
 
     void step()
@@ -316,7 +383,7 @@ struct PhysicsWorld::Impl
             bodies.MoveKinematic(lift, to_jolt(lift_bottom + Vec3{0, rise, 0}), JPH::Quat::sIdentity(), tick_seconds);
         }
 
-        for (auto* actor : characters) advance(*actor);
+        for (const auto& entry : collisions.entries) advance(*entry.actor);
         // Advance platforms once after all characters have sampled their velocities.
         if ((has_lift || !effects.empty() || !springs.empty() || !boxes.empty() || !moving_platforms.empty()) &&
             system.Update(tick_seconds, 1, &scratch, &jobs) != JPH::EPhysicsUpdateError::None)
@@ -360,20 +427,13 @@ Character::Character(PhysicsWorld& world, Vec3 spawn, CharacterCapsule capsule) 
     state_->controller = new JPH::CharacterVirtual(&settings, to_jolt(spawn), JPH::Quat::sIdentity(), 0, &scene.system);
     state_->controller->SetCharacterVsCharacterCollision(&scene.collisions);
     scene.refresh_contacts(*state_->controller);
-    scene.characters.push_back(state_.get());
-    try {
-        scene.collisions.Add(state_->controller);
-    } catch (...) {
-        scene.characters.pop_back();
-        throw;
-    }
+    scene.collisions.add(*state_);
 }
 
 Character::~Character()
 {
     auto& scene = *state_->world;
-    scene.collisions.Remove(state_->controller);
-    std::erase(scene.characters, state_.get());
+    scene.collisions.remove(*state_);
 }
 
 void Character::move(Vec3 velocity, bool jump_requested)
@@ -394,6 +454,7 @@ bool Character::State::resize(CharacterCapsule dimensions, float tolerance)
                               system.GetDefaultLayerFilter(moving_layer), {}, {}, world->scratch)) return false;
     controller->SetSupportingVolume(JPH::Plane(JPH::Vec3::sAxisY(), -dimensions.radius));
     capsule = dimensions;
+    world->collisions.refresh(*this);
     return true;
 }
 
@@ -437,6 +498,7 @@ void Character::set_external_position(Vec3 feet, std::optional<CharacterCapsule>
     state_->previous = state_->current = feet;
     state_->controller->SetPosition(to_jolt(feet));
     state_->controller->SetLinearVelocity(JPH::Vec3::sZero());
+    state_->world->collisions.refresh(*state_);
 }
 
 PhysicsWorld::PhysicsWorld(const MeshData& map) : PhysicsWorld(map, std::nullopt, nullptr)

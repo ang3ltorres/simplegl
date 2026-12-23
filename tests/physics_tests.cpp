@@ -64,6 +64,45 @@ int main() {
     if (other.capsule() != small || std::abs(other.feet().y - feet.y) > 0.01f)
         throw std::runtime_error("shared shape changed during resize");
 
+    // A remote actor moves without integration. Reposition and resize it,
+    // then destroy a different entry to exercise cached bounds and ordering.
+    {
+        PhysicsWorld room(floor);
+        Character runner(room, {-2, 0, 0});
+        auto temporary = std::make_unique<Character>(room, Vec3{0, 0, -3});
+        Character blocker(room, {3, 0, -4}, small);
+        blocker.set_external_position({0, 0, 0}, large);
+        temporary.reset();
+        for (int i=0; i<15; ++i) room.step();
+        runner.move({180,0,0});
+        room.step();
+        if (runner.feet().x > -.7f || runner.feet().x < -1)
+            throw std::runtime_error("fast sweep missed a resized remote character");
+        blocker.set_external_position({3,0,4});
+        runner.move({120,0,0});
+        room.step();
+        if (runner.feet().x < 1) throw std::runtime_error("teleport left a stale collision proxy");
+        blocker.respawn({2.5f,0,0});
+        runner.move({60,0,0});
+        room.step();
+        if (runner.feet().x > 1.8f) throw std::runtime_error("respawned character missed by sweep");
+    }
+
+    // Movement validation looks slightly beyond the end of a sweep.
+    // Check an oblique approach with an endpoint inside that padding.
+    {
+        PhysicsWorld room(floor);
+        Character runner(room, {-2,0,0});
+        Character otherPlayer(room, {.693f-3.8f/60,0,.02f+2.98f/60});
+        otherPlayer.move({3.8f,0,-2.98f});
+        room.step();
+        runner.respawn({0,0,0});
+        runner.move({3.8f,0,2.98f});
+        room.step();
+        if (runner.feet().x >= .062f)
+            throw std::runtime_error("character sweep lost contact at the padding limit");
+    }
+
     // A local spring follows the 60 Hz step even without a dynamic box,
     // moving platform or debris. An off-center shot must rotate and translate.
     for (int i = 0; i < 40; ++i) {
