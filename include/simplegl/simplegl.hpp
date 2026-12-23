@@ -233,6 +233,8 @@ public:
                      const DrawOptions& options = {});
     // The explicit color replaces options.tint; rotation/origin still apply.
     void fill_rect(Rect destination, Color color, const DrawOptions& options = {});
+    // Solid triangles use the same instanced transform and blend state as rectangles.
+    void fill_triangle(Vec2 a, Vec2 b, Vec2 c, Color color);
 
     // State changes flush preceding draws, preserving transparent painter order.
     // View persists across frames; reset_view restores 1 world unit / target pixel.

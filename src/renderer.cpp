@@ -207,7 +207,8 @@ struct Device {
     std::unique_ptr<std::byte[]> instances;
     std::size_t capacity{};
     std::size_t count{};
-    GLuint batch_texture{}; // Zero denotes a batch of solid rectangles.
+    GLuint batch_texture{}; // Zero denotes solid geometry.
+    bool triangles{};
     bool batch_premultiplied{};
     FrameStats frame_stats{};
     bool frame_active{};
@@ -452,7 +453,7 @@ struct Device {
         // request the bytes in use, even with a large configured capacity.
         const auto bytes = count * (solid ? solid_stride : sizeof(Instance));
         glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(bytes), instances.get(), GL_STREAM_DRAW);
-        glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, static_cast<GLsizei>(count));
+        glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, triangles ? 3 : 4, static_cast<GLsizei>(count));
         ++frame_stats.draw_calls;
         frame_stats.rendered += count;
         frame_stats.uploaded_bytes += bytes;
@@ -515,11 +516,16 @@ struct Device {
             ++frame_stats.culled;
             return;
         }
-        if (count == capacity || (count != 0 && batch_texture != texture)) {
+        append(instance, texture, options, premultiplied, false);
+    }
+
+    void append(Instance& instance, GLuint texture, const DrawOptions& options, bool premultiplied, bool triangle) {
+        if (count == capacity || (count != 0 && (batch_texture != texture || triangle != triangles))) {
             flush();
         }
         if (count == 0) {
             batch_texture = texture;
+            triangles = triangle;
             batch_premultiplied = premultiplied;
         }
         if (texture == 0) {
@@ -861,6 +867,26 @@ void Renderer::draw_region(const Texture& texture, Rect source, Rect destination
 
 void Renderer::fill_rect(Rect destination, Color color, const DrawOptions& options) {
     device_->submit(0, {}, destination, color, options);
+}
+
+void Renderer::fill_triangle(Vec2 a, Vec2 b, Vec2 c, Color color) {
+    device_->require_frame();
+    // The first three vertices of the quad strip are (0,0), (1,0), (0,1).
+    Instance instance{{b.x-a.x, b.y-a.y}, {c.x-a.x, c.y-a.y}, {a.x, a.y},
+                      {color.r, color.g, color.b, color.a}, {}};
+    if (!std::isfinite(instance.axis_x.x) || !std::isfinite(instance.axis_x.y) ||
+        !std::isfinite(instance.axis_y.x) || !std::isfinite(instance.axis_y.y)) {
+        throw std::invalid_argument("triangle must have finite coordinates and edges");
+    }
+    ++device_->frame_stats.submitted;
+    const auto& view = device_->view;
+    if ((color.a == 0 && device_->blend != Blend::opaque) ||
+        std::max({a.x,b.x,c.x}) <= view.x || std::min({a.x,b.x,c.x}) >= view.x + view.width ||
+        std::max({a.y,b.y,c.y}) <= view.y || std::min({a.y,b.y,c.y}) >= view.y + view.height) {
+        ++device_->frame_stats.culled;
+        return;
+    }
+    device_->append(instance, 0, {}, false, true);
 }
 
 void Renderer::set_view(Rect world) {

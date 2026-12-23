@@ -144,6 +144,19 @@ void batching_and_pixels(Renderer& renderer) {
     near_color(image.at(55, 1), red, "sprite after two capacity boundaries");
     near_color(image.at(6, 10), black, "culled draw leaves clear color");
     renderer.end();
+
+    renderer.begin(black);
+    renderer.fill_rect({0, 0, 64, 64}, red);
+    renderer.fill_triangle({0,0}, {32,0}, {0,32}, green);
+    renderer.fill_triangle({32,32}, {64,32}, {32,64}, blue);
+    renderer.fill_rect({0, 0, 4, 4}, white);
+    image.read(renderer);
+    near_color(image.at(8, 8), green, "triangle interior");
+    near_color(image.at(29, 29), red, "triangle omits fourth strip vertex");
+    near_color(image.at(34, 36), blue, "second triangle");
+    near_color(image.at(1, 1), white, "rectangle after triangles");
+    expect(renderer.stats().draw_calls == 3, "consecutive triangles batch together");
+    renderer.end();
 }
 
 void textures_and_order(Renderer& renderer) {
