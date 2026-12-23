@@ -39,6 +39,19 @@ int main() {
     actor.set_external_position(feet, large);
     if (actor.capsule() != large) throw std::runtime_error("external size was ignored");
     world.remove_kinematic_box(ceiling);
+    // Reuse the small live body pool many times. A ray from a destroyed
+    // vehicle still excludes its old handles, never the replacement body.
+    for (int i = 0; i < 1024; ++i) {
+        const auto slot = world.add_kinematic_box({2, 1, 2}, {.5f, .5f, .5f});
+        if (!world.cast_ray({2, 3, 2}, {0, -4, 0}, &body, ignored) || body != slot)
+            throw std::runtime_error("reused body slot returned a stale handle");
+        world.move_kinematic_box(slot, {2, 2, 2}, 0);
+        world.move_kinematic_box(slot, {2, 1, 2}, 0);
+        if (i % 2) world.set_kinematic_pose(slot, {2, 1, 2}, 0);
+        world.remove_kinematic_box(slot);
+    }
+    if (!world.cast_ray({2, 3, 2}, {0, -4, 0}, &body) || body)
+        throw std::runtime_error("terrain acquired a removed platform handle");
     actor.move({});
     world.step();
     if (std::abs(actor.feet().y - feet.y) > 0.01f || !actor.try_set_capsule(small))

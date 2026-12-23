@@ -269,8 +269,41 @@ struct PhysicsWorld::Impl
     std::vector<JPH::BodyID> kinematic;
     std::vector<JPH::BodyID> moving_platforms;
 
+    // Jolt reuses slots. Public handles stay stable even while shots are in
+    // flight, so verify the full ID (including its sequence) on a reverse lookup.
+    struct PlatformSlot {
+        std::size_t handle{};
+        bool moving{};
+    };
+    std::vector<PlatformSlot> slots;
+
+    std::optional<std::size_t> box_handle(JPH::BodyID id) const noexcept
+    {
+        const auto index = slots[id.GetIndex()].handle;
+        if (index < kinematic.size() && kinematic[index] == id) return index;
+        return std::nullopt;
+    }
+
+    void queue_platform(JPH::BodyID id)
+    {
+        auto& slot = slots[id.GetIndex()];
+        if (!slot.moving) {
+            moving_platforms.push_back(id);
+            slot.moving = true;
+        }
+    }
+
+    bool cancel_platform(JPH::BodyID id)
+    {
+        auto& slot = slots[id.GetIndex()];
+        if (!slot.moving) return false;
+        std::erase(moving_platforms, id);
+        slot.moving = false;
+        return true;
+    }
+
     Impl(const MeshData& map, Vec3 feet, const TrainingCourse* course, unsigned capacity) :
-        lift_bottom(course ? course->lift_bottom : Vec3{}), previous_lift(lift_bottom), current_lift(lift_bottom)
+        lift_bottom(course ? course->lift_bottom : Vec3{}), previous_lift(lift_bottom), current_lift(lift_bottom), slots(capacity)
     {
         broad_layers.MapObjectToBroadPhaseLayer(terrain_layer, JPH::BroadPhaseLayer(0));
         broad_layers.MapObjectToBroadPhaseLayer(moving_layer, JPH::BroadPhaseLayer(1));
@@ -393,6 +426,7 @@ struct PhysicsWorld::Impl
 
         // MoveKinematic sets persistent velocities. Each request lasts just one tick.
         for (auto id : moving_platforms) {
+            slots[id.GetIndex()].moving = false;
             bodies.SetLinearAndAngularVelocity(id, JPH::Vec3::sZero(), JPH::Vec3::sZero());
         }
         moving_platforms.clear();
@@ -487,7 +521,7 @@ bool Character::on_platform() const
     const auto id = state_->controller->GetGroundBodyID();
     if (id.IsInvalid() || !state_->controller->IsSupported()) return false;
     const auto& scene = *state_->world;
-    return id == scene.lift || std::ranges::find(scene.kinematic, id) != scene.kinematic.end();
+    return id == scene.lift || scene.box_handle(id).has_value();
 }
 
 void Character::set_external_position(Vec3 feet, std::optional<CharacterCapsule> capsule)
@@ -581,11 +615,7 @@ std::optional<float> PhysicsWorld::cast_ray(Vec3 start, Vec3 displacement,
     JPH::RayCastResult hit;
     if (!impl_->system.GetNarrowPhaseQuery().CastRay(ray, hit, {}, RayLayers{},
             RayExclusions(impl_->kinematic, excluded))) return std::nullopt;
-    if (kinematic_index) {
-        const auto& bodies = impl_->kinematic;
-        const auto body = std::ranges::find(bodies, hit.mBodyID);
-        if (body != bodies.end()) *kinematic_index = static_cast<std::size_t>(body - bodies.begin());
-    }
+    if (kinematic_index) *kinematic_index = impl_->box_handle(hit.mBodyID);
     return hit.mFraction;
 }
 
@@ -597,7 +627,6 @@ std::size_t PhysicsWorld::add_kinematic_box(Vec3 center, Vec3 half_extent, bool 
     }
     const JPH::ShapeRefC shape = new JPH::BoxShape(to_jolt(half_extent), 0.0f);
     auto& ids = impl_->kinematic;
-    impl_->moving_platforms.reserve(ids.size() + 1);
     ids.emplace_back();
     try {
         ids.back() = impl_->add_body(shape, center, JPH::EMotionType::Kinematic,
@@ -606,6 +635,7 @@ std::size_t PhysicsWorld::add_kinematic_box(Vec3 center, Vec3 half_extent, bool 
         ids.pop_back();
         throw;
     }
+    impl_->slots[ids.back().GetIndex()] = {ids.size() - 1};
     return ids.size() - 1;
 }
 
@@ -615,7 +645,7 @@ void PhysicsWorld::set_kinematic_pose(std::size_t index, Vec3 center, float yaw)
     if (id.IsInvalid() || !detail::finite(center) || !std::isfinite(yaw)) {
         throw std::invalid_argument("invalid kinematic pose or removed body");
     }
-    if (std::erase(impl_->moving_platforms, id)) {
+    if (impl_->cancel_platform(id)) {
         impl_->system.GetBodyInterface().SetLinearAndAngularVelocity(id, JPH::Vec3::sZero(), JPH::Vec3::sZero());
     }
     const auto rotation = JPH::Quat::sRotation(JPH::Vec3::sAxisY(), yaw);
@@ -629,8 +659,7 @@ void PhysicsWorld::move_kinematic_box(std::size_t index, Vec3 center, float yaw)
     if (id.IsInvalid() || !detail::finite(center) || !std::isfinite(yaw)) {
         throw std::invalid_argument("invalid kinematic pose or removed body");
     }
-    auto& platforms = impl_->moving_platforms;
-    if (std::ranges::find(platforms, id) == platforms.end()) platforms.push_back(id);
+    impl_->queue_platform(id);
     impl_->system.GetBodyInterface().MoveKinematic(id, to_jolt(center),
         JPH::Quat::sRotation(JPH::Vec3::sAxisY(), yaw), tick_seconds);
 }
@@ -650,8 +679,7 @@ void PhysicsWorld::move_kinematic_box(std::size_t index, const Mat4& pose)
     basis.SetAxisX(to_jolt(x));
     basis.SetAxisY(to_jolt(y));
     basis.SetAxisZ(to_jolt(z));
-    auto& platforms = impl_->moving_platforms;
-    if (std::ranges::find(platforms, id) == platforms.end()) platforms.push_back(id);
+    impl_->queue_platform(id);
     impl_->system.GetBodyInterface().MoveKinematic(id, to_jolt(center), basis.GetQuaternion().Normalized(), tick_seconds);
 }
 
@@ -660,7 +688,7 @@ void PhysicsWorld::remove_kinematic_box(std::size_t index)
     auto& id = impl_->kinematic.at(index);
     if (id.IsInvalid()) return;
     auto& bodies = impl_->system.GetBodyInterface();
-    std::erase(impl_->moving_platforms, id);
+    impl_->cancel_platform(id);
     bodies.RemoveBody(id);
     bodies.DestroyBody(id);
     id = JPH::BodyID{};
