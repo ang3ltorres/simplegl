@@ -40,6 +40,20 @@ constexpr JPH::ObjectLayer no_ray_layer = 2;
 constexpr JPH::ObjectLayer debris_layer = 3;
 constexpr JPH::uint layer_count = 4;
 
+struct RayExclusions final : JPH::BodyFilter {
+    const std::vector<JPH::BodyID>& boxes;
+    std::span<const std::size_t> excluded;
+
+    RayExclusions(const std::vector<JPH::BodyID>& ids, std::span<const std::size_t> indices)
+        : boxes(ids), excluded(indices) {}
+
+    bool ShouldCollide(const JPH::BodyID& id) const override {
+        for (const auto index : excluded)
+            if (index < boxes.size() && id == boxes[index]) return false;
+        return true;
+    }
+};
+
 struct RayLayers final : JPH::ObjectLayerFilter {
     bool ShouldCollide(JPH::ObjectLayer layer) const override { return layer != no_ray_layer && layer != debris_layer; }
 };
@@ -486,7 +500,8 @@ PhysicsPose PhysicsWorld::pose(float interpolation) const
 }
 
 std::optional<float> PhysicsWorld::cast_ray(Vec3 start, Vec3 displacement,
-                                            std::optional<std::size_t>* kinematic_index) const
+                                            std::optional<std::size_t>* kinematic_index,
+                                            std::span<const std::size_t> excluded) const
 {
     if (kinematic_index) kinematic_index->reset();
     if (!detail::finite(start) || !detail::finite(displacement) || displacement == Vec3{}) {
@@ -494,7 +509,8 @@ std::optional<float> PhysicsWorld::cast_ray(Vec3 start, Vec3 displacement,
     }
     const JPH::RRayCast ray{JPH::RVec3(start.x, start.y, start.z), to_jolt(displacement)};
     JPH::RayCastResult hit;
-    if (!impl_->system.GetNarrowPhaseQuery().CastRay(ray, hit, {}, RayLayers{})) return std::nullopt;
+    if (!impl_->system.GetNarrowPhaseQuery().CastRay(ray, hit, {}, RayLayers{},
+            RayExclusions(impl_->kinematic, excluded))) return std::nullopt;
     if (kinematic_index) {
         const auto& bodies = impl_->kinematic;
         const auto body = std::ranges::find(bodies, hit.mBodyID);

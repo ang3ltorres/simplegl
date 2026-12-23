@@ -22,6 +22,14 @@ int main() {
     std::optional<std::size_t> body;
     if (!world.cast_ray({0, 3, 0}, {0, -4, 0}, &body) || body != ceiling)
         throw std::runtime_error("ray did not identify the kinematic box");
+    const auto roof = world.add_kinematic_box({0, 2, 0}, {1, .1f, 1});
+    const std::array ignored{roof, ceiling};
+    if (!world.cast_ray({0,3,0}, {0,-4,0}, &body, std::span(ignored).first(1)) || body != ceiling)
+        throw std::runtime_error("ray skipped a non-excluded box");
+    const auto ground = world.cast_ray({0,3,0}, {0,-4,0}, &body, ignored);
+    if (!ground || body || std::abs(*ground-.75f)>.001f)
+        throw std::runtime_error("filtered ray did not reach terrain");
+    world.remove_kinematic_box(roof);
     if (!world.cast_ray({2, 3, 0}, {0, -4, 0}, &body) || body)
         throw std::runtime_error("static terrain retained a stale box index");
     if (actor.try_set_capsule(large) || actor.capsule() != small || actor.feet() != feet)
