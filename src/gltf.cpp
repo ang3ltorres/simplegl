@@ -269,6 +269,12 @@ void add_flat_normals(MeshData& mesh, std::size_t base, std::size_t first_index)
         uv.assign(coordinates.begin(), coordinates.end());
         mesh.texture_coordinates.resize(base);
     }
+    std::vector<SkinVertex> skin;
+    if (!mesh.skin.empty()) {
+        const auto weights = std::span(mesh.skin).subspan(base);
+        skin.assign(weights.begin(), weights.end());
+        mesh.skin.resize(base);
+    }
     mesh.vertices.resize(base);
     mesh.normals.resize(base);
     for (std::size_t i = first_index; i < mesh.indices.size(); i += 3) {
@@ -277,7 +283,9 @@ void add_flat_normals(MeshData& mesh, std::size_t base, std::size_t first_index)
         const Vertex3D c = source[mesh.indices[i + 2] - base];
         const Vec3 n = detail::unit_normal(cross(b.position - a.position, c.position - a.position));
         for (std::size_t corner = 0; corner < 3; ++corner) {
-            if (!uv.empty()) mesh.texture_coordinates.push_back(uv[mesh.indices[i + corner] - base]);
+            const auto source_index = mesh.indices[i + corner] - base;
+            if (!uv.empty()) mesh.texture_coordinates.push_back(uv[source_index]);
+            if (!skin.empty()) mesh.skin.push_back(skin[source_index]);
             mesh.indices[i + corner] = static_cast<std::uint32_t>(mesh.vertices.size() + corner);
         }
         mesh.vertices.insert(mesh.vertices.end(), {a, b, c});
@@ -652,7 +660,7 @@ MeshData flatten(const fg::Asset& asset, const GltfOptions& options, Mat4* root_
     // Traverse first so joint matrices are available even for later sibling nodes.
     std::vector<JointMatrices> palettes(asset.skins.size());
     MeshData result;
-    if (animated) result.skin.resize(plan.vertex_count);
+    if (animated) result.skin.reserve(plan.vertex_count);
     result.vertices.reserve(plan.vertex_count);
     result.indices.reserve(plan.index_count);
     if (options.load_normals) result.normals.reserve(plan.vertex_count);
@@ -671,6 +679,9 @@ MeshData flatten(const fg::Asset& asset, const GltfOptions& options, Mat4* root_
             skin = &palette;
         }
         if (animated && !skin) fail("animated mesh has unskinned geometry");
+        // A primitive can expand into flat-shaded corners after decoding its
+        // normals. Base the next skin range on the actual output vertex count.
+        if (animated) result.skin.resize(result.vertices.size() + part.positions.count);
         append_primitive(result, asset, part, transforms[part.node], skin, options, texture_indices);
     }
     if (result.indices.empty()) fail("scene contains no triangle geometry");

@@ -121,6 +121,20 @@ void phong_gouraud() {
         expect(near(point[0], 3.25f) && near(point[1], 3) && near(point[2], 4),
                "glTF scale and translation tracks share the same joint and timeline");
     }
+    {
+        // Two indexed quads. One lacks normals, the other has a zero normal.
+        // Each new triangle corner must inherit the original joint indices and weights.
+        MeshData bind;
+        const auto quad = load_animated_gltf(scene, SIMPLEGL_GLTF_FIXTURES "/gltf/skinned_normals.gltf", &bind);
+        expect(quad.joints.size() == 2 && bind.vertices.size() == 12 && bind.skin.size() == 12 &&
+               bind.normals.size() == 12, "flat normals expand all skin attributes");
+        constexpr unsigned joints[]{0, 1, 0, 0, 1, 1};
+        for (std::size_t i = 0; i < bind.skin.size(); ++i) {
+            const auto& weight = bind.skin[i];
+            expect(weight.joints[0] == joints[i % 6], "expanded corner follows its source joint");
+            expect(near(weight.weights[1], i % 6 == 2 ? 1.f / 3.f : 0.f), "expanded corner retains blended weights");
+        }
+    }
     auto data = triangle(0, {});
     data.normals = {{1, 0, 0}, {1, 0, 0}, {0, 0, 1}};
     const auto gradient = scene.create_mesh(data);
