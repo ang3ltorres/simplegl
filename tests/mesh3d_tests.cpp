@@ -1,4 +1,4 @@
-#include <simplegl/mesh3d.hpp>
+#include <simplegl/gltf_scene.hpp>
 #include <simplegl/height_field.hpp>
 
 #include <array>
@@ -83,6 +83,17 @@ void math_and_loader() {
     expect(dot(lit_cube.normals[0], cross(b - a, c - a)) > 0 &&
            lit_cube.normals[0] == lit_cube.normals[1] && lit_cube.normals[1] == lit_cube.normals[2],
            "generated flat normals follow triangle winding");
+    const auto groups = load_gltf_scene(SIMPLEGL_GLTF_FIXTURES "/gltf/instances.gltf");
+    expect(groups.roots.size() == 1 && groups.roots[0].name == "Group" &&
+           groups.meshes.size() == 1 && groups.meshes[0].name == "Panel", "static scene and shared geometry");
+    const auto& children = groups.roots[0].children;
+    expect(children.size() == 3 && children[0].mesh == 0 && children[1].mesh == 0 &&
+           groups.meshes[0].data.bounds.max == Vec3{1,1,0}, "instances preserve local coordinates");
+    expect(children[1].transform.values == translation({7,2,0}).values &&
+           !children[2].mesh && children[2].transform.values == (translation({4,2,0}) * scaling({2,3,4})).values,
+           "parent transforms and empty markers survive import");
+    expect_throw<std::runtime_error>([] { (void)load_gltf_scene(SIMPLEGL_GLTF_FIXTURES "/gltf/scale.gltf"); },
+                                     "static scene import rejects skinning");
     const auto strip = load_gltf(SIMPLEGL_GLTF_FIXTURES "/gltf/strip.gltf");
     expect(strip.vertices.size() == 4 && strip.indices == std::vector<std::uint32_t>{0, 2, 1, 2, 3, 1},
            "external buffer, nonindexed triangle strip and mirrored winding");

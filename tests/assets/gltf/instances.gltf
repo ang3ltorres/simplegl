@@ -1,0 +1,16 @@
+{
+  "asset": {"version":"2.0"},
+  "scene": 1,
+  "scenes": [{"nodes":[4]}, {"nodes":[0]}],
+  "nodes": [
+    {"name":"Group","translation":[4,2,0],"children":[1,2,3]},
+    {"name":"First","mesh":0},
+    {"name":"Second","mesh":0,"translation":[3,0,0]},
+    {"name":"Marker","scale":[2,3,4]},
+    {"name":"Unused","mesh":0}
+  ],
+  "meshes": [{"name":"Panel","primitives":[{"attributes":{"POSITION":0},"mode":5}]}],
+  "buffers": [{"uri":"strip.bin","byteLength":64}],
+  "bufferViews": [{"buffer":0,"byteLength":64,"byteStride":16,"target":34962}],
+  "accessors": [{"bufferView":0,"componentType":5126,"count":4,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}]
+}

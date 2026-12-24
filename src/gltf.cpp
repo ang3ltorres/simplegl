@@ -1,4 +1,4 @@
-#include <simplegl/mesh3d.hpp>
+#include <simplegl/gltf_scene.hpp>
 #include "normal3d.hpp"
 
 #include <fastgltf/core.hpp>
@@ -106,7 +106,7 @@ Mat4 copy_matrix(const fg::math::nmat4x4& matrix) {
     Mat4 result;
     for (std::size_t i = 0; i < 16; ++i) {
         result.values[i] = matrix.col(i / 4)[i % 4];
-        if (!std::isfinite(result.values[i])) fail("invalid joint matrix");
+        if (!std::isfinite(result.values[i])) fail("invalid glTF transform");
     }
     return result;
 }
@@ -621,6 +621,62 @@ void load_clips(const fg::Asset& asset, AnimatedMeshData& model, std::span<const
     }
 }
 
+MeshData allocate_mesh(const MeshPlan& plan, const GltfOptions& options) {
+    MeshData result;
+    result.vertices.reserve(plan.vertex_count);
+    result.indices.reserve(plan.index_count);
+    if (options.load_normals) result.normals.reserve(plan.vertex_count);
+    if (plan.has_uv) result.texture_coordinates.reserve(plan.vertex_count);
+    if (options.load_textures) result.draw_ranges.reserve(plan.parts.size());
+    const float limit = std::numeric_limits<float>::infinity();
+    result.bounds = {{limit, limit, limit}, {-limit, -limit, -limit}};
+    return result;
+}
+
+GltfScene static_scene(const fg::Asset& asset, const GltfOptions& options) {
+    const auto& scene = at(asset.scenes, asset.defaultScene.value_or(0), "invalid glTF scene index");
+    GltfScene result;
+    std::vector<bool> visited(asset.nodes.size());
+    std::vector<std::optional<std::size_t>> decoded(asset.meshes.size());
+
+    const auto read_node = [&](auto&& self, std::size_t index, const fg::math::nmat4x4& parent,
+                               unsigned depth) -> GltfScene::Node {
+        const auto& node = at(asset.nodes, index, "invalid node index");
+        if (visited[index] || depth > 256) fail("invalid or excessively deep scene hierarchy");
+        visited[index] = true;
+        if (node.skinIndex) fail("static scene import does not support skins");
+        const auto world = fg::getTransformMatrix(node, parent);
+        GltfScene::Node output{std::string(node.name), copy_matrix(world), {}, {}};
+        if (node.meshIndex) {
+            const auto& mesh = at(asset.meshes, *node.meshIndex, "invalid mesh index");
+            auto& slot = decoded[*node.meshIndex];
+            if (!slot) {
+                MeshPlan plan;
+                for (const auto& part : mesh.primitives) plan_primitive(plan, index, asset, part, options);
+                auto data = allocate_mesh(plan, options);
+                std::vector<std::optional<std::size_t>> textures(asset.textures.size());
+                for (const auto& part : plan.parts)
+                    append_primitive(data, asset, part, fg::math::nmat4x4{}, nullptr, options, textures);
+                if (data.indices.empty()) fail("mesh contains no triangle geometry");
+                if (options.load_textures) batch_materials(data);
+                slot = result.meshes.size();
+                result.meshes.push_back({std::string(mesh.name), std::move(data)});
+            }
+            output.mesh = slot;
+        }
+        output.children.reserve(node.children.size());
+        for (auto child : node.children) output.children.push_back(self(self, child, world, depth + 1));
+        return output;
+    };
+    for (auto index : scene.nodeIndices) {
+        const auto& node = at(asset.nodes, index, "invalid node index");
+        if (options.root_node.empty() || std::string_view(node.name) == options.root_node)
+            result.roots.push_back(read_node(read_node, index, fg::math::nmat4x4{}, 0));
+    }
+    if (!options.root_node.empty() && result.roots.size() != 1) fail("expected one matching glTF scene root");
+    return result;
+}
+
 MeshData flatten(const fg::Asset& asset, const GltfOptions& options, Mat4* root_transform, AnimatedMeshData* animated = nullptr) {
     if (asset.scenes.empty()) fail("file contains no glTF scene");
     const auto& scene = at(asset.scenes, asset.defaultScene.value_or(0), "invalid glTF scene index");
@@ -648,12 +704,7 @@ MeshData flatten(const fg::Asset& asset, const GltfOptions& options, Mat4* root_
     if (root_transform) {
         local_root = pending.front().index;
         const auto& root = asset.nodes[*local_root];
-        const auto transform = fg::getTransformMatrix(root);
-        for (std::size_t col = 0; col < 4; ++col) {
-            for (std::size_t row = 0; row < 4; ++row) {
-                root_transform->values[col * 4 + row] = transform.col(col)[row];
-            }
-        }
+        *root_transform = copy_matrix(fg::getTransformMatrix(root));
     }
     std::vector<bool> visited(asset.nodes.size());
     JointMatrices transforms(asset.nodes.size());
@@ -679,16 +730,9 @@ MeshData flatten(const fg::Asset& asset, const GltfOptions& options, Mat4* root_
     // Traverse first so joint matrices are available even for later sibling nodes.
     std::vector<JointMatrices> palettes(asset.skins.size());
     JointMatrices inverse;
-    MeshData result;
+    auto result = allocate_mesh(plan, options);
     if (animated) result.skin.reserve(plan.vertex_count);
-    result.vertices.reserve(plan.vertex_count);
-    result.indices.reserve(plan.index_count);
-    if (options.load_normals) result.normals.reserve(plan.vertex_count);
-    if (plan.has_uv) result.texture_coordinates.reserve(plan.vertex_count);
-    if (options.load_textures) result.draw_ranges.reserve(plan.parts.size());
     std::vector<std::optional<std::size_t>> texture_indices(asset.textures.size());
-    const float limit = std::numeric_limits<float>::infinity();
-    result.bounds = {{limit, limit, limit}, {-limit, -limit, -limit}};
     for (const auto& part : plan.parts) {
         const auto& node = asset.nodes[part.node];
         const JointMatrices* skin = nullptr;
@@ -711,7 +755,8 @@ MeshData flatten(const fg::Asset& asset, const GltfOptions& options, Mat4* root_
     if (options.load_textures) batch_materials(result);
     return result;
 }
-MeshData load_mesh(const char* path, const GltfOptions& options, Mat4* root_transform, AnimatedMeshData* animated = nullptr) {
+template<class Read>
+auto read_file(const char* path, const GltfOptions& options, bool animated, Read read) {
     if (!path || !*path) throw std::invalid_argument("glTF path must not be empty");
     try {
         const std::filesystem::path file(path);
@@ -726,12 +771,22 @@ MeshData load_mesh(const char* path, const GltfOptions& options, Mat4* root_tran
         auto asset = parser.loadGltf(data.get(), std::filesystem::absolute(file).parent_path(),
                                      parse_options, animated ? selected | Animations : selected);
         check(asset.error());
-        return flatten(asset.get(), options, root_transform, animated);
+        return read(asset.get());
     } catch (const std::runtime_error& error) {
         throw std::runtime_error(std::string("loading glTF '") + path + "': " + error.what());
     }
 }
+
+MeshData load_mesh(const char* path, const GltfOptions& options, Mat4* root_transform, AnimatedMeshData* animated = nullptr) {
+    return read_file(path, options, animated != nullptr, [&](const fg::Asset& asset) {
+        return flatten(asset, options, root_transform, animated);
+    });
+}
 } // namespace
+
+GltfScene load_gltf_scene(const char* path, const GltfOptions& options) {
+    return read_file(path, options, false, [&](const fg::Asset& asset) { return static_scene(asset, options); });
+}
 
 AnimatedMeshData load_animated_gltf(const char* path, bool load_textures, std::string_view root_node) {
     AnimatedMeshData result;

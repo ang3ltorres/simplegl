@@ -340,6 +340,15 @@ scene.draw(mesh, camera * simplegl::rotation_y(0.4f));
 renderer.end();
 ```
 
+For a static scene with named groups, shared meshes or placement markers,
+include `<simplegl/gltf_scene.hpp>` and call `load_gltf_scene`. It parses
+the selected scene once. Traverse `roots` and each node's `children` in
+authored order. Each `transform` already includes its parents. A node's
+optional `mesh` indexes `meshes`, where each entry has a name and local
+`MeshData`. Upload each entry once, then draw its instances using the
+corresponding node transforms. Empty nodes carry transforms with no draw
+cost. Use `load_gltf` for a baked skin or `load_animated_gltf` for clips.
+
 3D depth storage is opt-in through `WindowOptions::depth_buffer` or
 `RenderTextureOptions::depth_buffer`. Ordinary 2D windows and render textures
 remain depth-free. `Renderer3D` can be constructed on a depth-free window for
