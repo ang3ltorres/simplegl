@@ -4,8 +4,9 @@
   "scenes": [{"nodes": [0, 1]}],
   "nodes": [{"mesh": 0, "skin": 0}, {"name": "Frame", "children": [2]}, {"name": "Panel"}],
   "skins": [{"joints": [1, 2]}],
+  "materials": [{"alphaMode": "BLEND"}],
   "meshes": [{"primitives": [
-    {"attributes": {"POSITION": 0, "JOINTS_0": 1, "WEIGHTS_0": 2}, "indices": 3},
+    {"attributes": {"POSITION": 0, "JOINTS_0": 1, "WEIGHTS_0": 2}, "indices": 3, "material": 0},
     {"attributes": {"POSITION": 0, "JOINTS_0": 1, "WEIGHTS_0": 2, "NORMAL": 4}, "indices": 3}
   ]}],
   "animations": [{"name": "Lift", "samplers": [{"input": 5, "output": 6}], "channels": [{"sampler": 0, "target": {"node": 2, "path": "translation"}}]}],

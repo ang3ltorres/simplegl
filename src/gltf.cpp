@@ -227,12 +227,18 @@ MeshTexture load_texture(const fg::Asset& asset, std::size_t index) {
 void batch_materials(MeshData& mesh) {
     auto& ranges = mesh.draw_ranges;
     const auto material = [](const MeshDrawRange& range) {
-        return std::pair{range.texture, range.alpha_cutoff};
+        return std::tie(range.texture, range.alpha_cutoff, range.alpha_blend);
+    };
+    // Opaque surfaces supply depth for glass. Keep transparent surfaces in
+    // authored order so grouping textures never swaps two overlapping layers.
+    const auto before = [&](const MeshDrawRange& a, const MeshDrawRange& b) {
+        if (a.alpha_blend != b.alpha_blend) return b.alpha_blend;
+        return !a.alpha_blend && material(a) < material(b);
     };
     // Already grouped ranges can keep the original index buffer, including
     // single-material meshes and untextured models imported with materials.
-    if (!std::ranges::is_sorted(ranges, {}, material)) {
-        std::ranges::stable_sort(ranges, {}, material);
+    if (!std::ranges::is_sorted(ranges, before)) {
+        std::ranges::stable_sort(ranges, before);
         std::vector<std::uint32_t> indices;
         indices.reserve(mesh.indices.size());
         for (auto& range : ranges) {
@@ -385,7 +391,7 @@ void append_primitive(MeshData& mesh, const fg::Asset& asset, const Geometry& pa
         const auto& material = at(asset.materials, *primitive.materialIndex, "invalid material index");
         base_color = material.pbrData.baseColorFactor;
         if (options.load_textures) {
-            if (material.alphaMode == fg::AlphaMode::Blend) fail("blended 3D materials are unsupported");
+            range.alpha_blend = material.alphaMode == fg::AlphaMode::Blend;
             if (material.alphaMode == fg::AlphaMode::Mask) {
                 if (!std::isfinite(material.alphaCutoff) || material.alphaCutoff < 0) fail("invalid alpha cutoff");
                 range.alpha_cutoff = material.alphaCutoff;

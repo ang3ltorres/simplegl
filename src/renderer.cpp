@@ -587,20 +587,7 @@ void RenderAccess::prepare_3d(const std::shared_ptr<Device>& device, bool visibl
         // Both begin() and the 2D pipeline disable face culling.
         device->culling = false;
     }
-    if (!device->pipeline_3d || device->mesh_blend != blend) {
-        if (blend == Blend::opaque) {
-            glDisable(GL_BLEND);
-            glDepthMask(GL_TRUE);
-        } else {
-            glEnable(GL_BLEND);
-            glDepthMask(GL_FALSE);
-            glBlendEquation(GL_FUNC_ADD);
-            const GLenum dst = blend == Blend::alpha ? GL_ONE_MINUS_SRC_ALPHA : GL_ONE;
-            glBlendFuncSeparate(GL_SRC_ALPHA, dst, GL_ONE, dst);
-        }
-        device->mesh_blend = blend;
-        device->pipeline_3d = true;
-    }
+    if (!device->pipeline_3d || device->mesh_blend != blend) set_mesh_blend(device, blend);
     if (device->culling != cull) {
         if (cull) glEnable(GL_CULL_FACE);
         else glDisable(GL_CULL_FACE);
@@ -610,6 +597,20 @@ void RenderAccess::prepare_3d(const std::shared_ptr<Device>& device, bool visibl
         glFrontFace(mirrored ? GL_CW : GL_CCW);
         device->clockwise = mirrored;
     }
+}
+void RenderAccess::set_mesh_blend(const std::shared_ptr<Device>& device, Blend blend) {
+    if (blend == Blend::opaque) {
+        glDisable(GL_BLEND);
+        glDepthMask(GL_TRUE);
+    } else {
+        glEnable(GL_BLEND);
+        glDepthMask(GL_FALSE);
+        glBlendEquation(GL_FUNC_ADD);
+        const GLenum dst = blend == Blend::alpha ? GL_ONE_MINUS_SRC_ALPHA : GL_ONE;
+        glBlendFuncSeparate(GL_SRC_ALPHA, dst, GL_ONE, dst);
+    }
+    device->mesh_blend = blend;
+    device->pipeline_3d = true;
 }
 void RenderAccess::record_triangles(const std::shared_ptr<Device>& device, std::size_t count) noexcept {
     ++device->frame_stats.draw_calls;

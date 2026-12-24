@@ -358,7 +358,11 @@ and the default pose of skins with up to four joint influences per vertex.
 The importer sizes the geometry buffers from the selected scene's triangle
 primitives. Material base-color factors multiply `COLOR_0` when present.
 With `load_textures`, opaque and alpha-cutout primitives are grouped by
-texture and cutoff. Lines and points are skipped.
+texture and cutoff. glTF `BLEND` primitives follow them in authored order.
+They test depth and composite with straight alpha, leaving depth unchanged.
+Procedural meshes can set `MeshDrawRange::alpha_blend` for the same behavior.
+Place glass after the contents it covers. Overlapping transparent surfaces
+still require back-to-front submission. Lines and points are skipped.
 
 GPU positions and colors occupy 16 bytes per vertex. Lit meshes store four
 additional bytes per vertex for packed normals.

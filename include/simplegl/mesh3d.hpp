@@ -41,7 +41,8 @@ struct MeshDrawRange {
     std::size_t first_index{};
     std::size_t index_count{};
     std::optional<std::size_t> texture;
-    float alpha_cutoff{-1}; // A negative value selects opaque drawing.
+    float alpha_cutoff{-1}; // A negative value disables the cutout test.
+    bool alpha_blend{};     // Composite in submission order without writing depth.
 };
 
 struct SkinVertex {
@@ -62,7 +63,7 @@ struct MeshData {
 
 struct GltfOptions {
     bool load_normals{false}; // Load authored normals or generate flat face normals.
-    bool load_textures{false}; // Base-color textures and opaque or cutout materials.
+    bool load_textures{false}; // Base-color textures and opaque, cutout or blended materials.
     std::string_view root_node{}; // Empty loads all roots. Otherwise select a named root of the default scene.
 };
 

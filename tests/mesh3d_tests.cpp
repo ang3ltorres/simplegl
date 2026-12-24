@@ -125,7 +125,9 @@ void phong_gouraud() {
         // Two indexed quads. One lacks normals, the other has a zero normal.
         // Each new triangle corner must inherit the original joint indices and weights.
         MeshData bind;
-        const auto quad = load_animated_gltf(scene, SIMPLEGL_GLTF_FIXTURES "/gltf/skinned_normals.gltf", &bind);
+        const auto quad = load_animated_gltf(scene, SIMPLEGL_GLTF_FIXTURES "/gltf/skinned_normals.gltf", &bind, true);
+        expect(bind.draw_ranges.size() == 2 && !bind.draw_ranges[0].alpha_blend && bind.draw_ranges[1].alpha_blend,
+               "glTF keeps the transparent range after opaque geometry");
         expect(quad.joints.size() == 2 && bind.vertices.size() == 12 && bind.skin.size() == 12 &&
                bind.normals.size() == 12, "flat normals expand all skin attributes");
         constexpr unsigned joints[]{0, 1, 0, 0, 1, 1};
@@ -329,6 +331,32 @@ void lit_instances() {
     expect(renderer.stats().draw_calls>1 && renderer.stats().triangles==actors.size(),
            "all large palettes fit across batches");
     renderer.end();
+}
+
+void glass_material() {
+    Renderer renderer(options());
+    Renderer3D scene(renderer);
+    auto data = triangle(0.5f, blue);
+    const auto glass = triangle(-0.5f, {255, 0, 0, 128});
+    data.vertices.insert(data.vertices.end(), glass.vertices.begin(), glass.vertices.end());
+    data.normals.assign(6, {0, 0, 1});
+    data.indices.insert(data.indices.end(), {3, 4, 5});
+    data.draw_ranges = {{0, 3, {}}, {3, 3, {}, -1, true}};
+    const auto mesh = scene.create_mesh(data);
+    const auto middle = scene.create_mesh(triangle(0, yellow));
+    std::vector<Color> image(64 * 64);
+    const PhongLighting light{.ambient = 1, .diffuse = 0, .specular = 0};
+    for (bool lit : {false, true}) {
+        renderer.begin();
+        if (lit) scene.draw_lit(mesh, {}, {}, {0, 0, 1}, light);
+        else scene.draw(mesh, {});
+        renderer.read_pixels(image);
+        color_is(pixel(image, 32, 32), {128, 0, 127}, "glass composites over its backing");
+        scene.draw(middle, {});
+        renderer.read_pixels(image);
+        color_is(pixel(image, 32, 32), yellow, "glass leaves depth writable by subsequent solids");
+        renderer.end();
+    }
 }
 
 void depth_and_pipeline() {
@@ -615,6 +643,7 @@ int main() {
         phong_gouraud();
         animated_triangle();
         lit_instances();
+        glass_material();
         depth_and_pipeline();
         frustum_culling();
         textured_cutout();

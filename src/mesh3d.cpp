@@ -142,7 +142,7 @@ uniform highp vec4 tint;
 #endif
 uniform sampler2D base_image;
 uniform bool textured;
-uniform float alpha_cutoff;
+uniform vec2 material_alpha; // Cutoff and whether this range uses straight alpha.
 #ifndef UNLIT
 uniform float dissolve;
 uniform highp vec2 fog_range;
@@ -167,18 +167,19 @@ void main() {
         texel.a = 1.0;
     }
 #endif
-    if (alpha_cutoff >= 0.0 && texel.a * opacity < alpha_cutoff) discard;
+    float coverage = texel.a * opacity;
+    if (material_alpha.x >= 0.0 && coverage < material_alpha.x) discard;
     vec3 color = vertex_color * texel.rgb;
+    float alpha = material_alpha.y > 0.0 ? coverage : 1.0;
 #ifdef UNLIT
-    float alpha = tint.a < 0.0 ? 1.0 : tint.a * texel.a * opacity;
-    output_color = vec4(color, alpha);
+    if (tint.a >= 0.0) alpha = tint.a * coverage;
 #else
     if (fog_range.y > 0.0) {
         highp float fog = smoothstep(fog_range.x, fog_range.y, length(eye_offset));
         color = mix(color, fog_color, fog);
     }
-    output_color = vec4(color, 1.0);
 #endif
+    output_color = vec4(color, alpha);
 }
 )glsl";
 
@@ -328,7 +329,7 @@ struct Renderer3DState {
         unlit_copies = RenderAccess::compile_program(vertex.c_str(), fragment.c_str());
         unlit_poses = glGetUniformLocation(unlit_copies, "poses[0]");
         unlit_textured = glGetUniformLocation(unlit_copies, "textured");
-        unlit_cutoff = glGetUniformLocation(unlit_copies, "alpha_cutoff");
+        unlit_cutoff = glGetUniformLocation(unlit_copies, "material_alpha");
     }
 
     void init_lit(bool skinned, bool instanced = false) {
@@ -360,7 +361,7 @@ struct Renderer3DState {
         lit.color = glGetUniformLocation(lit.id, "light_color");
         lit.phong = glGetUniformLocation(lit.id, "phong");
         lit.textured = glGetUniformLocation(lit.id, "textured");
-        lit.cutoff = glGetUniformLocation(lit.id, "alpha_cutoff");
+        lit.cutoff = glGetUniformLocation(lit.id, "material_alpha");
         lit.fog_range = glGetUniformLocation(lit.id, "fog_range");
         lit.fog_color = glGetUniformLocation(lit.id, "fog_color");
     }
@@ -392,6 +393,7 @@ struct Mesh3DState {
         GLuint texture;
         float alpha_cutoff;
         Frustum::Box bounds;
+        bool alpha_blend{};
     };
     std::shared_ptr<Device> device;
     GLuint vao{};
@@ -451,7 +453,7 @@ Renderer3D::Renderer3D(Renderer& renderer) : state_(std::make_unique<detail::Ren
     state_->mvp_uniform = glGetUniformLocation(state_->program, "mvp");
     state_->tint_uniform = glGetUniformLocation(state_->program, "tint");
     state_->textured_uniform = glGetUniformLocation(state_->program, "textured");
-    state_->cutoff_uniform = glGetUniformLocation(state_->program, "alpha_cutoff");
+    state_->cutoff_uniform = glGetUniformLocation(state_->program, "material_alpha");
     check_gl("initializing 3D renderer");
 }
 Renderer3D::~Renderer3D() = default;
@@ -637,7 +639,7 @@ Mesh3D Renderer3D::create_mesh(const MeshData& data, const Mesh3D* texture_sourc
             const auto indices = std::span(data.indices).subspan(range.first_index, range.index_count);
             *ranges++ = {range.first_index * index_size, static_cast<GLsizei>(range.index_count),
                          range.texture ? mesh->textures->ids[*range.texture] : 0u, range.alpha_cutoff,
-                         range_bounds(data, indices)};
+                         range_bounds(data, indices), range.alpha_blend};
         }
     }
     check_gl("uploading static 3D mesh");
@@ -646,14 +648,16 @@ Mesh3D Renderer3D::create_mesh(const MeshData& data, const Mesh3D* texture_sourc
 
 namespace detail {
 static void draw_ranges(const Mesh3DState* mesh, std::span<const Mesh3DState::DrawRange> ranges,
-                        GLint textured_location, GLint cutoff_location, auto visible, GLsizei copies) {
+                        GLint textured_location, GLint cutoff_location, auto visible, GLsizei copies, Blend blend) {
     const auto& device = mesh->device;
     auto first = ranges.begin();
     glBindVertexArray(mesh->vao);
     bool textured = first->texture != 0;
     float cutoff = first->alpha_cutoff;
+    bool blended = first->alpha_blend;
+    if (blended && blend == Blend::opaque) RenderAccess::set_mesh_blend(device, Blend::alpha);
     glUniform1i(textured_location, textured);
-    glUniform1f(cutoff_location, cutoff);
+    glUniform2f(cutoff_location, cutoff, blended ? 1.f : 0.f);
     GLuint bound_texture = 0;
     for (auto it = first; it != ranges.end(); ++it) {
         const auto& range = *it;
@@ -663,9 +667,12 @@ static void draw_ranges(const Mesh3DState* mesh, std::span<const Mesh3DState::Dr
             textured = uses_texture;
             glUniform1i(textured_location, textured);
         }
-        if (range.alpha_cutoff != cutoff) {
+        if (range.alpha_cutoff != cutoff || range.alpha_blend != blended) {
+            if (range.alpha_blend != blended && blend == Blend::opaque)
+                RenderAccess::set_mesh_blend(device, range.alpha_blend ? Blend::alpha : Blend::opaque);
             cutoff = range.alpha_cutoff;
-            glUniform1f(cutoff_location, cutoff);
+            blended = range.alpha_blend;
+            glUniform2f(cutoff_location, cutoff, blended ? 1.f : 0.f);
         }
         if (uses_texture && bound_texture != range.texture) {
             if (bound_texture == 0) glActiveTexture(GL_TEXTURE0);
@@ -677,7 +684,7 @@ static void draw_ranges(const Mesh3DState* mesh, std::span<const Mesh3DState::Dr
         // run, but adjacent visible chunks need only one driver submission.
         GLsizei count = range.index_count;
         while (it + 1 != ranges.end() && it[1].texture == range.texture &&
-               it[1].alpha_cutoff == cutoff && visible(it[1])) {
+               it[1].alpha_cutoff == cutoff && it[1].alpha_blend == blended && visible(it[1])) {
             count += (++it)->index_count;
         }
         if (copies == 1) glDrawElements(GL_TRIANGLES, count, mesh->index_type, offset);
@@ -700,7 +707,7 @@ void detail::Renderer3DState::submit(const Mesh3DState* mesh, const Mat4& mvp, b
     if (first == ranges.end()) return;
 
     setup();
-    draw_ranges(mesh, std::span(first, ranges.end()), textured_location, cutoff_location, visible, 1);
+    draw_ranges(mesh, std::span(first, ranges.end()), textured_location, cutoff_location, visible, 1, blend);
 }
 
 void Renderer3D::draw(const Mesh3D& mesh, const Mat4& mvp, Color tint, bool cull_back_faces, Blend blend) {
@@ -739,7 +746,7 @@ void Renderer3D::draw_instances(const Mesh3D& mesh, std::span<const UnlitInstanc
         glUseProgram(state_->unlit_copies);
         glUniform4fv(state_->unlit_poses, static_cast<GLsizei>(count*stride), stream.data());
         detail::draw_ranges(data, std::span(&data->single, 1), state_->unlit_textured, state_->unlit_cutoff,
-                            [](const auto&) { return true; }, static_cast<GLsizei>(count));
+                            [](const auto&) { return true; }, static_cast<GLsizei>(count), blend);
         count = 0;
     };
     for (const auto& [mvp, tint] : instances) {
@@ -870,7 +877,7 @@ void Renderer3D::draw_lit_instances(const Mesh3D& mesh, std::span<const LitInsta
         }
         glUniform4fv(lit.poses, static_cast<GLsizei>(stride * count), stream);
         detail::draw_ranges(data, ranges, lit.textured, lit.cutoff,
-                            [](const auto&) { return true; }, static_cast<GLsizei>(count));
+                            [](const auto&) { return true; }, static_cast<GLsizei>(count), Blend::opaque);
         count = 0;
     };
     for (std::size_t i = 0; i < instances.size(); ++i) {
