@@ -112,6 +112,15 @@ void color_is(Color actual, Color expected, const char* message) {
 void phong_gouraud() {
     Renderer renderer(options());
     Renderer3D scene(renderer);
+    {
+        const auto animated = load_animated_gltf(scene, SIMPLEGL_GLTF_FIXTURES "/gltf/scale.gltf");
+        expect(animated.clips.size() == 1 && animated.joints.size() == 1, "one animated joint");
+        std::array<Mat4, 1> sample;
+        animated.clips.front().sample(0.5f, sample);
+        const auto point = transform(sample[0], {2, 3, 4, 1});
+        expect(near(point[0], 3.25f) && near(point[1], 3) && near(point[2], 4),
+               "glTF scale and translation tracks share the same joint and timeline");
+    }
     auto data = triangle(0, {});
     data.normals = {{1, 0, 0}, {1, 0, 0}, {0, 0, 1}};
     const auto gradient = scene.create_mesh(data);

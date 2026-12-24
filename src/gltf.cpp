@@ -532,7 +532,7 @@ void load_clips(const fg::Asset& asset, AnimatedMesh& model, std::span<const Sce
         for (auto [index, parent] : order) {
             if (const auto* trs = std::get_if<fg::TRS>(&asset.nodes[index].transform)) pose[index] = *trs;
         }
-        struct Track { std::size_t node; const fg::Accessor& keys; bool rotation; };
+        struct Track { std::size_t node; const fg::Accessor& keys; fg::AnimationPath path; };
         std::vector<Track> tracks;
         std::size_t count = 0;
         for (const auto& channel : animation.channels) {
@@ -542,12 +542,12 @@ void load_clips(const fg::Asset& asset, AnimatedMesh& model, std::span<const Sce
             const bool rotation = channel.path == fg::AnimationPath::Rotation;
             if (!channel.nodeIndex || *channel.nodeIndex >= visited.size() || !visited[*channel.nodeIndex] ||
                 !std::holds_alternative<fg::TRS>(asset.nodes[*channel.nodeIndex].transform) ||
-                (!rotation && channel.path != fg::AnimationPath::Translation) ||
+                (!rotation && channel.path != fg::AnimationPath::Translation && channel.path != fg::AnimationPath::Scale) ||
                 sampler.interpolation != fg::AnimationInterpolation::Linear ||
                 times.type != fg::AccessorType::Scalar || times.componentType != fg::ComponentType::Float ||
                 keys.type != (rotation ? fg::AccessorType::Vec4 : fg::AccessorType::Vec3) ||
                 keys.componentType != fg::ComponentType::Float || times.count < 2 || keys.count != times.count)
-                fail("expected linear translation/rotation keys");
+                fail("expected linear translation, rotation or scale keys");
             check_accessor(asset, times);
             check_accessor(asset, keys);
             if (!count) {
@@ -561,16 +561,19 @@ void load_clips(const fg::Asset& asset, AnimatedMesh& model, std::span<const Sce
                 if (!std::isfinite(time) || std::abs(time - expected) > 1e-5f)
                     fail("animation tracks must be uniformly sampled");
             });
-            tracks.push_back({*channel.nodeIndex, keys, rotation});
+            tracks.push_back({*channel.nodeIndex, keys, channel.path});
         }
         clip.frames.reserve(count * clip.joint_count);
         for (std::size_t frame = 0; frame < count; ++frame) {
             for (const auto& track : tracks) {
                 auto& local = pose[track.node];
-                if (track.rotation) {
+                if (track.path == fg::AnimationPath::Rotation) {
                     const auto q = fg::getAccessorElement<fg::math::fvec4>(asset, track.keys, frame);
                     local.rotation = fg::math::nquat(q[0], q[1], q[2], q[3]);
-                } else local.translation = fg::getAccessorElement<fg::math::fvec3>(asset, track.keys, frame);
+                } else {
+                    auto& target = track.path == fg::AnimationPath::Scale ? local.scale : local.translation;
+                    target = fg::getAccessorElement<fg::math::fvec3>(asset, track.keys, frame);
+                }
             }
             for (auto [index, parent] : order) {
                 const auto& trs = pose[index];
