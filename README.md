@@ -366,6 +366,14 @@ assumes counterclockwise winding. The renderer computes a bounding box for each
 material range at upload. Both lit and unlit draws skip ranges entirely outside
 the camera frustum. Frame statistics count the calls and triangles sent to GLES.
 
+For selective color changes, call `mesh.set_tint_mask(TintMask::vertex_alpha)`
+or use `TintMask::texture_alpha` for decals within a single triangle. A value
+of zero keeps the authored color, 255 uses the full draw tint and intermediate
+values blend the two. The selected channel stops affecting cutouts in
+`draw_lit`. The other alpha channel still works for cutouts. The default
+`TintMask::none` applies the tint everywhere. The setting belongs to one
+mesh, including when other meshes share its textures. Unlit draws are unchanged.
+
 For lit drawing, opt in to normals when loading glTF or supply one normal per
 vertex in a procedural `MeshData`. The importer transforms authored normals
 alongside geometry, including the default skin pose, and generates flat face

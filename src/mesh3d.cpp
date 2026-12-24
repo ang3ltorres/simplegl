@@ -49,7 +49,7 @@ uniform mat4 mvp;
 uniform mat4 model;
 uniform mat3 normal_transform;
 uniform vec2 texture_offset;
-uniform vec3 tint;
+uniform highp vec4 tint; // RGB multiplier and lit tint mask selection.
 uniform vec3 eye;
 uniform vec3 toward_light;
 uniform vec3 light_color;
@@ -61,7 +61,7 @@ out mediump float opacity;
 out mediump vec3 vertex_color;
 void main() {
     uv = texcoord + texture_offset;
-    opacity = color.a;
+    opacity = tint.w == 1.0 ? 1.0 : color.a;
     vec4 p = vec4(position, 1.0);
     vec3 n = normal;
 #ifdef SKINNED
@@ -83,7 +83,8 @@ void main() {
         vec3 reflected = reflect(-toward_light, n);
         specular = pow(max(dot(reflected, view), 0.0), phong.w);
     }
-    vec3 albedo = color.rgb * tint;
+    float weight = tint.w == 1.0 ? color.a : (tint.w == 2.0 ? 0.0 : 1.0);
+    vec3 albedo = color.rgb * mix(vec3(1.0), tint.rgb, weight);
     // Interpolate the final lit RGB, including the plastic specular highlight.
     vertex_color = min(albedo * (phong.x + light_color * (phong.y * diffuse)) +
                        light_color * (phong.z * specular), vec3(1.0));
@@ -95,9 +96,7 @@ in mediump vec3 vertex_color;
 in mediump float opacity;
 in highp vec2 uv;
 in highp vec3 eye_offset;
-#ifdef UNLIT
 uniform highp vec4 tint;
-#endif
 uniform sampler2D base_image;
 uniform bool textured;
 uniform float alpha_cutoff;
@@ -113,6 +112,12 @@ void main() {
         if (float(bayer[cell.y*4+cell.x])+0.5 < dissolve*16.0) discard;
     }
     vec4 texel = textured ? texture(base_image, uv) : vec4(1.0);
+#ifndef UNLIT
+    if (tint.w == 2.0) {
+        texel.rgb *= mix(vec3(1.0), tint.rgb, texel.a);
+        texel.a = 1.0;
+    }
+#endif
     if (alpha_cutoff >= 0.0 && texel.a * opacity < alpha_cutoff) discard;
     vec3 color = vertex_color * texel.rgb;
     if (fog_range.y > 0.0) {
@@ -314,6 +319,7 @@ struct Mesh3DState {
     GLuint skin{};
     std::size_t required_joints{};
     GLuint uv{};
+    TintMask tint_mask{};
     std::shared_ptr<TextureSet> textures;
     DrawRange single{};
     std::vector<DrawRange> ranges;
@@ -341,6 +347,11 @@ Mesh3D::Mesh3D(std::unique_ptr<detail::Mesh3DState> state) noexcept : state_(std
 Mesh3D::operator bool() const noexcept { return state_ != nullptr; }
 std::size_t Mesh3D::triangle_count() const noexcept { return state_ ? static_cast<std::size_t>(state_->index_count) / 3 : 0; }
 std::size_t Mesh3D::gpu_bytes() const noexcept { return state_ ? state_->bytes : 0; }
+
+void Mesh3D::set_tint_mask(TintMask mask) {
+    if (!state_) throw std::logic_error("uninitialized 3D mesh");
+    state_->tint_mask = mask;
+}
 
 Renderer3D::Renderer3D(Renderer& renderer) : state_(std::make_unique<detail::Renderer3DState>()) {
     auto device = detail::RenderAccess::device(renderer);
@@ -609,7 +620,8 @@ void Renderer3D::draw_lit(const Mesh3D& mesh, const Mat4& model, const Mat4& vie
         glUniformMatrix4fv(lit.mvp, 1, GL_FALSE, mvp.values.data());
         glUniformMatrix4fv(lit.model, 1, GL_FALSE, model.values.data());
         glUniformMatrix3fv(lit.normal, 1, GL_FALSE, normal.matrix.data());
-        upload_color(lit.tint, tint);
+        glUniform4f(lit.tint, tint.r * channel, tint.g * channel, tint.b * channel,
+                    static_cast<float>(mesh.state_->tint_mask));
         glUniform3f(lit.eye, eye.x, eye.y, eye.z);
         glUniform3f(lit.direction, direction.x, direction.y, direction.z);
         upload_color(lit.color, light.light_color);

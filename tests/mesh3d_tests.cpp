@@ -411,6 +411,32 @@ void textured_cutout() {
     color_is(pixel(image, 16, 16), red, "offset resets on next draw");
     renderer.end();
 
+    // Two masks can share one texture. Only the selected alpha channel
+    // becomes a weight, so the other channel can still reject cutouts.
+    auto paint = quad;
+    paint.textures.clear();
+    for (auto& v : paint.vertices) v.color.a = 0;
+    auto masked = scene.create_mesh(paint, &belt);
+    const auto bytes_before = masked.gpu_bytes();
+    masked.set_tint_mask(TintMask::vertex_alpha);
+    renderer.begin();
+    scene.draw_lit(masked, {}, {}, {0,0,1}, flat, blue);
+    renderer.read_pixels(image);
+    color_is(pixel(image,16,16), red, "zero vertex weight keeps the original red");
+    color_is(pixel(image,48,48), {0,0,0}, "texture cutout still active with vertex tint mask");
+    renderer.end();
+
+    variant.normals = quad.normals;
+    auto decal = scene.create_mesh(variant, &belt);
+    decal.set_tint_mask(TintMask::texture_alpha);
+    renderer.begin();
+    scene.draw_lit(decal, {}, {}, {0,0,1}, flat, blue);
+    renderer.read_pixels(image);
+    color_is(pixel(image,48,48), {127,127,255}, "half alpha blends tint on opaque texture");
+    color_is(pixel(image,16,16), {0,0,0}, "full texture mask weight");
+    renderer.end();
+    expect(masked.gpu_bytes()==bytes_before, "tint masks reuse existing attributes");
+
     quad.textures[0].process_rgba = [](std::span<unsigned char> pixels) {
         for (std::size_t i = 0; i < pixels.size(); i += 4)
             std::swap(pixels[i], pixels[i + 2]);

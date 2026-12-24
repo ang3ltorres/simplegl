@@ -101,6 +101,10 @@ struct DistanceFog {
 
 namespace detail { struct Mesh3DState; struct Renderer3DState; }
 
+// Lit meshes can use an existing alpha channel as a tint weight.
+// Zero preserves the original color and one applies the full draw tint.
+enum class TintMask { none, vertex_alpha, texture_alpha };
+
 class Mesh3D final {
 public:
     Mesh3D() noexcept;
@@ -112,6 +116,9 @@ public:
     [[nodiscard]] explicit operator bool() const noexcept;
     [[nodiscard]] std::size_t triangle_count() const noexcept;
     [[nodiscard]] std::size_t gpu_bytes() const noexcept;
+    // The selected channel no longer contributes to cutouts in draw_lit.
+    // Unlit draws and other meshes sharing the textures are unaffected.
+    void set_tint_mask(TintMask mask);
 
 private:
     friend class Renderer3D;
