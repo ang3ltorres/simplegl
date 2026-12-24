@@ -566,8 +566,15 @@ void detail::Renderer3DState::submit(const Mesh3DState* mesh, const Mat4& mvp, b
             glBindTexture(GL_TEXTURE_2D, bound_texture);
         }
         const auto offset = reinterpret_cast<const void*>(range.index_offset);
-        glDrawElements(GL_TRIANGLES, range.index_count, mesh->index_type, offset);
-        RenderAccess::record_triangles(device, static_cast<std::size_t>(range.index_count) / 3);
+        // Preserve index order. A culled gap or a material change ends the
+        // run, but adjacent visible chunks need only one driver submission.
+        GLsizei count = range.index_count;
+        while (it + 1 != ranges.end() && it[1].texture == range.texture &&
+               it[1].alpha_cutoff == cutoff && visible(it[1])) {
+            count += (++it)->index_count;
+        }
+        glDrawElements(GL_TRIANGLES, count, mesh->index_type, offset);
+        RenderAccess::record_triangles(device, static_cast<std::size_t>(count) / 3);
     }
 }
 

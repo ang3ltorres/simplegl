@@ -374,6 +374,15 @@ void frustum_culling() {
     renderer.read_pixels(pixels);
     color_is(pixels[8 * 16 + 8], red, "3D viewport follows target switch without intervening 2D commands");
     renderer.end();
+
+    data.indices = {0,1,2, 0,1,2, 3,4,5, 0,1,2, 0,1,2};
+    data.draw_ranges = {{0,3,{}}, {3,3,{}}, {6,3,{}}, {9,3,{}}, {12,3,{},.5f}};
+    const auto chunks = scene.create_mesh(data);
+    renderer.begin();
+    scene.draw(chunks, {});
+    expect(renderer.stats().triangles == 4 && renderer.stats().draw_calls == 3,
+           "merge visible neighbors without crossing a culled gap or a material change");
+    renderer.end();
 }
 
 void textured_cutout() {
