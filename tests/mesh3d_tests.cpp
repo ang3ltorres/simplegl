@@ -97,6 +97,12 @@ void math_and_loader() {
            !rig.clips.empty() && rig.clips.front().joint_count == 2, "CPU animation import works before renderer creation");
     expect_throw<std::runtime_error>([] { (void)load_animated_gltf(SIMPLEGL_GLTF_FIXTURES "/gltf/strip.gltf"); },
                                      "static scene is not an animated rig");
+    const auto part = load_animated_gltf(SIMPLEGL_GLTF_FIXTURES "/gltf/scale.gltf", false, "Rig");
+    expect(part.joints.size() == 1 && part.joints[0] == "Slide" && !part.mesh.skin.empty(),
+           "select a complete animated subtree");
+    expect_throw<std::runtime_error>([] {
+        (void)load_animated_gltf(SIMPLEGL_GLTF_FIXTURES "/gltf/scale.gltf", false, "Pivot");
+    }, "selected root must contain animated geometry");
     std::puts("PASS 3D math, GLB, glTF external buffers, scene transforms, winding, colors, and input errors");
 }
 

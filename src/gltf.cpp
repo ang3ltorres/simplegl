@@ -717,9 +717,10 @@ MeshData load_mesh(const char* path, const GltfOptions& options, Mat4* root_tran
 }
 } // namespace
 
-AnimatedMeshData load_animated_gltf(const char* path, bool load_textures) {
+AnimatedMeshData load_animated_gltf(const char* path, bool load_textures, std::string_view root_node) {
     AnimatedMeshData result;
-    result.mesh = load_mesh(path, {.load_normals = true, .load_textures = load_textures}, nullptr, &result);
+    result.mesh = load_mesh(path, {.load_normals = true, .load_textures = load_textures, .root_node = root_node},
+                            nullptr, &result);
     return result;
 }
 

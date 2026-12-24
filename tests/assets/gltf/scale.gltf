@@ -1,8 +1,8 @@
 {
   "asset": {"version": "2.0"},
   "scene": 0,
-  "scenes": [{"nodes": [0, 1]}],
-  "nodes": [{"mesh": 0, "skin": 0}, {"name": "Slide"}],
+  "scenes": [{"nodes": [2, 3]}],
+  "nodes": [{"mesh": 0, "skin": 0}, {"name": "Slide"}, {"name": "Rig", "children": [0, 1]}, {"name": "Pivot"}],
   "skins": [{"joints": [1]}],
   "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "JOINTS_0": 1, "WEIGHTS_0": 2}}]}],
   "animations": [{"name": "Slide", "samplers": [{"input": 3, "output": 4}, {"input": 3, "output": 5}], "channels": [{"sampler": 0, "target": {"node": 1, "path": "translation"}}, {"sampler": 1, "target": {"node": 1, "path": "scale"}}]}],
