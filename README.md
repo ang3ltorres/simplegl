@@ -417,6 +417,11 @@ one instanced draw per material run. The first draw compiles the relevant
 GLES variant. Keep order-sensitive coplanar surfaces, fades and transparent
 effects in their own passes.
 
+For a stream of tracers or sorted billboards, `draw_instances` takes
+`UnlitInstance` matrices and colors with a shared blend mode. Single-range
+meshes use instanced draws. Multi-range meshes fall back to drawing each copy
+in order so layers with different materials still composite correctly.
+
 Skin storage follows the weights in the mesh. Rigid joints use the spare
 byte in each packed normal. Two-weight meshes use 12 bytes per vertex for
 joint data and larger blends use 20. The GPU keeps full float weights in

@@ -217,6 +217,15 @@ void lit_instances() {
         {translation({.5f,0,0})*small, blue}
     }};
     std::vector<Color> image(64*64);
+    const std::array<UnlitInstance,3> layers{{
+        {small,blue}, {translation({4,0,0}),yellow}, {small,{255,0,0,128}}
+    }};
+    renderer.begin();
+    scene.draw_instances(rigid,layers,false,Blend::alpha);
+    renderer.read_pixels(image);
+    color_is(pixel(image,32,32),{128,0,127,255},"unlit copies preserve alpha order");
+    expect(renderer.stats().draw_calls==1 && renderer.stats().triangles==2, "batch visible unlit copies");
+    renderer.end();
     expect_throw<std::logic_error>([&] { scene.draw_lit_instances(rigid,copies,{},eye); }, "instances need a frame");
     renderer.begin();
     scene.draw_lit_instances(rigid,copies,{},eye,light,true);

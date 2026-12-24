@@ -105,6 +105,11 @@ namespace detail { struct Mesh3DState; struct Renderer3DState; }
 // Zero preserves the original color and one applies the full draw tint.
 enum class TintMask { none, vertex_alpha, texture_alpha };
 
+struct UnlitInstance {
+    Mat4 mvp;
+    Color tint{};
+};
+
 struct LitInstance {
     Mat4 model;
     Color tint{};
@@ -152,6 +157,9 @@ public:
     // Submit them after opaque surfaces, alpha draws in back-to-front order.
     void draw(const Mesh3D& mesh, const Mat4& model_view_projection, Color tint = {},
               bool cull_back_faces = false, Blend blend = Blend::opaque);
+    // Copies retain submission order, including back-to-front alpha effects.
+    void draw_instances(const Mesh3D& mesh, std::span<const UnlitInstance> instances,
+                        bool cull_back_faces = false, Blend blend = Blend::opaque);
     // Requires uploaded normals and an invertible affine model transform.
     // texture_offset scrolls normalized UVs without changing the mesh.
     // Ordered screen-door fade from solid (0) to fully dissolved (1).

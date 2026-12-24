@@ -16,18 +16,29 @@
 
 namespace simplegl {
 namespace {
+constexpr std::size_t instance_vectors = 240;
 constexpr const char* vertex_shader = R"glsl(#version 300 es
 precision highp float;
 layout(location = 0) in vec3 position;
 layout(location = 1) in vec4 color;
+#ifdef INSTANCED
+uniform vec4 poses[240];
+flat out highp vec4 tint;
+#else
 uniform mat4 mvp;
 uniform vec4 tint;
+#endif
 layout(location = 3) in vec2 texcoord;
 out highp vec2 uv;
 out highp vec3 eye_offset;
 out mediump float opacity;
 out mediump vec3 vertex_color;
 void main() {
+#ifdef INSTANCED
+    int base = 5 * gl_InstanceID;
+    mat4 mvp = mat4(poses[base], poses[base+1], poses[base+2], poses[base+3]);
+    tint = poses[base+4];
+#endif
     uv = texcoord;
     eye_offset = vec3(0.0);
     opacity = color.a;
@@ -287,6 +298,8 @@ struct Renderer3DState {
     };
     std::shared_ptr<Device> device;
     GLuint program{};
+    GLuint unlit_copies{};
+    GLint unlit_poses{}, unlit_textured{}, unlit_cutoff{};
     GLint mvp_uniform{};
     GLint tint_uniform{}, textured_uniform{}, cutoff_uniform{};
     LitProgram regular, animated, copies, animated_copies;
@@ -294,6 +307,16 @@ struct Renderer3DState {
     void submit(const Mesh3DState* mesh, const Mat4& mvp, bool cull, bool mirrored,
                 GLint textured_location, GLint cutoff_location, auto setup, std::span<const Mat4> palette = {},
                 Blend blend = Blend::opaque);
+
+    void init_unlit_copies() {
+        std::string vertex(vertex_shader), fragment(fragment_shader);
+        vertex.insert(vertex.find('\n') + 1, "#define INSTANCED\n");
+        fragment.insert(fragment.find('\n') + 1, "#define INSTANCED\n#define UNLIT\n");
+        unlit_copies = RenderAccess::compile_program(vertex.c_str(), fragment.c_str());
+        unlit_poses = glGetUniformLocation(unlit_copies, "poses[0]");
+        unlit_textured = glGetUniformLocation(unlit_copies, "textured");
+        unlit_cutoff = glGetUniformLocation(unlit_copies, "alpha_cutoff");
+    }
 
     void init_lit(bool skinned, bool instanced = false) {
         auto& lit = instanced ? (skinned ? animated_copies : copies) : (skinned ? animated : regular);
@@ -331,6 +354,7 @@ struct Renderer3DState {
     ~Renderer3DState() {
         if (device && RenderAccess::make_current_noexcept(device)) {
             glDeleteProgram(program);
+            glDeleteProgram(unlit_copies);
             glDeleteProgram(regular.id);
             glDeleteProgram(animated.id);
             glDeleteProgram(copies.id);
@@ -672,6 +696,45 @@ void Renderer3D::draw(const Mesh3D& mesh, const Mat4& mvp, Color tint, bool cull
     }, {}, blend);
 }
 
+void Renderer3D::draw_instances(const Mesh3D& mesh, std::span<const UnlitInstance> instances,
+                                bool cull_back_faces, Blend blend) {
+    if (instances.empty()) return;
+    if (blend != Blend::opaque && blend != Blend::alpha && blend != Blend::additive)
+        throw std::invalid_argument("invalid 3D blend mode");
+    const auto* data = mesh.state_.get();
+    if (!data || data->device != state_->device)
+        throw std::invalid_argument("3D mesh is empty or belongs to another graphics context");
+    // A draw per material would reorder overlapping transparent surfaces.
+    if (instances.size() == 1 || !data->ranges.empty()) {
+        for (const auto& item : instances) draw(mesh, item.mvp, item.tint, cull_back_faces, blend);
+        return;
+    }
+    detail::RenderAccess::prepare_3d(state_->device, false, false, false, blend);
+    constexpr std::size_t stride = 5;
+    std::array<float, instance_vectors*4> stream;
+    std::size_t count = 0;
+    const auto flush = [&] {
+        if (!count) return;
+        detail::RenderAccess::prepare_3d(state_->device, true, cull_back_faces, false, blend);
+        if (!state_->unlit_copies) state_->init_unlit_copies();
+        glUseProgram(state_->unlit_copies);
+        glUniform4fv(state_->unlit_poses, static_cast<GLsizei>(count*stride), stream.data());
+        detail::draw_ranges(data, std::span(&data->single, 1), state_->unlit_textured, state_->unlit_cutoff,
+                            [](const auto&) { return true; }, static_cast<GLsizei>(count));
+        count = 0;
+    };
+    for (const auto& [mvp, tint] : instances) {
+        if (!Frustum(mvp).visible(data->single.bounds, {})) continue;
+        auto* out = std::copy_n(mvp.values.data(), 16, stream.data() + 4*stride*count);
+        *out++ = tint.r * channel;
+        *out++ = tint.g * channel;
+        *out++ = tint.b * channel;
+        *out = blend == Blend::opaque ? -1.f : tint.a * channel;
+        if (++count == instance_vectors/stride) flush();
+    }
+    flush();
+}
+
 static detail::NormalTransform checked_normal(const Mat4& model, Vec2 texture_offset) {
     if (!std::isfinite(texture_offset.x) || !std::isfinite(texture_offset.y))
         throw std::invalid_argument("texture offset must be finite");
@@ -766,9 +829,8 @@ void Renderer3D::draw_lit_instances(const Mesh3D& mesh, std::span<const LitInsta
 
     // Match the shader's vec4 layout. Pack only visible poses and keep the
     // stream bounded even for a large formation or a 48-joint skeleton.
-    constexpr std::size_t vectors = 240;
     const std::size_t stride = 13 + 4*joints;
-    std::array<float, vectors*4> stream;
+    std::array<float, instance_vectors*4> stream;
     std::size_t count = 0;
     bool mirrored = false;
     bool started = false;
@@ -796,7 +858,7 @@ void Renderer3D::draw_lit_instances(const Mesh3D& mesh, std::span<const LitInsta
         const Frustum frustum(mvp);
         const auto palette = palettes.subspan(i*joints, joints);
         if (std::ranges::none_of(ranges, [&](const auto& r) { return frustum.visible(r.bounds, palette); })) continue;
-        if ((count+1)*stride > vectors || (cull_back_faces && mirrored != normal.mirrored)) flush();
+        if ((count+1)*stride > instance_vectors || (cull_back_faces && mirrored != normal.mirrored)) flush();
         mirrored = normal.mirrored;
         auto* out = stream.data() + 4*stride*count++;
         out = std::copy_n(mvp.values.data(), 16, out);
