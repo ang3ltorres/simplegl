@@ -19,6 +19,10 @@ loading with fastgltf.
 The core's optional physics support provides a Jolt-based capsule controller,
 static mesh collision, and a moving lift through `<simplegl/physics.hpp>`.
 Kinematic boxes accept full rigid transforms for tilting platforms.
+World stepping is synchronous. In scenes with debris and at least 192 active
+rigid bodies, Jolt can share the solve with up to three extra workers.
+The world creates them on demand and reuses them across bursts. Character
+movement stays in registration order and small steps run on the caller.
 `SpringBody` simulates a box suspended at its local origin on six damped axes.
 Apply an impulse at the contact point, advance the world, and multiply the
 interpolated result into the parent transform. These local bodies are isolated

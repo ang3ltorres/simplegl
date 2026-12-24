@@ -5,6 +5,7 @@
 #include <Jolt/Jolt.h>
 #include <Jolt/Core/Factory.h>
 #include <Jolt/Core/JobSystemSingleThreaded.h>
+#include <Jolt/Core/JobSystemThreadPool.h>
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Character/CharacterVirtual.h>
@@ -33,6 +34,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace simplegl {
@@ -189,7 +191,22 @@ struct PhysicsWorld::Impl
     std::optional<JPH::ObjectVsBroadPhaseLayerFilterTable> broad_filter;
     JPH::TempAllocatorImplWithMallocFallback scratch{256 * 1024};
     JPH::JobSystemSingleThreaded jobs{JPH::cMaxPhysicsJobs};
+    std::unique_ptr<JPH::JobSystemThreadPool> workers;
     JPH::PhysicsSystem system;
+
+    // Publishing jobs costs more than the solve on small islands. Only wake
+    // workers for bursts of active debris and keep character motion serial.
+    JPH::JobSystem* step_jobs() {
+        if (effects.empty() || system.GetNumActiveBodies(JPH::EBodyType::RigidBody) < 192) return &jobs;
+        if (!workers) {
+            static const unsigned cores = std::thread::hardware_concurrency();
+            if (cores < 3) return &jobs;
+            const int count = int(std::min(3u, cores - 2));
+            workers = std::make_unique<JPH::JobSystemThreadPool>(JPH::cMaxPhysicsJobs, JPH::cMaxPhysicsBarriers, count);
+        }
+        return workers.get();
+    }
+
     // Shape bounds are invariant between character moves. Check them in a
     // contiguous array before asking Jolt for the actual contact manifolds.
     // Sequential updates preserve registration order and see earlier moves.
@@ -426,7 +443,7 @@ struct PhysicsWorld::Impl
         for (const auto& entry : collisions.entries) advance(*entry.actor);
         // Advance platforms once after all characters have sampled their velocities.
         if ((has_lift || !effects.empty() || !springs.empty() || !boxes.empty() || !moving_platforms.empty()) &&
-            system.Update(tick_seconds, 1, &scratch, &jobs) != JPH::EPhysicsUpdateError::None)
+            system.Update(tick_seconds, 1, &scratch, step_jobs()) != JPH::EPhysicsUpdateError::None)
         {
             throw std::runtime_error("physics step exceeded its contact or body-pair limits");
         }
@@ -778,7 +795,8 @@ struct Debris::State {
 };
 
 void PhysicsWorld::Impl::update_effects() {
-    auto& bodies = system.GetBodyInterface();
+    // Update has joined every job. No other thread can mutate the bodies.
+    auto& bodies = system.GetBodyInterfaceNoLock();
     for (auto* effect : effects) {
         for (auto& part : effect->parts) {
             part.previous = part.current;

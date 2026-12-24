@@ -206,4 +206,32 @@ int main() {
         const float height = parts.transform(0).values[13];
         if (!(height > 0.1f && height < 1)) throw std::runtime_error("debris did not land");
     }
+
+    // Cross the parallel solve threshold, retire the whole batch and step
+    // the same world again. The serial and parallel paths must agree.
+    PhysicsWorld busy(256, floor), serial(256, floor);
+    std::array<DebrisPart, 200> burst;
+    for (unsigned i = 0; i < burst.size(); i += 2) {
+        burst[i] = root;
+        burst[i+1] = link;
+        burst[i+1].parent = i;
+    }
+    {
+        Debris many(busy, burst);
+        Debris reference(serial, std::array{root,link});
+        for (int i = 0; i < 120; ++i) {
+            busy.step();
+            serial.step();
+            // Jolt uses body IDs to order simultaneous contacts. Compare
+            // the same pair of IDs in both worlds, including on landing.
+            for (unsigned j = 0; j < 2; ++j)
+                if (many.transform(j).values != reference.transform(j).values)
+                    throw std::runtime_error("debris result differs between job systems");
+        }
+        for (unsigned j = 0; j < burst.size(); j += 2) {
+            const float height = many.transform(j).values[13];
+            if (!(height > 0.1f && height < 1)) throw std::runtime_error("debris burst did not land");
+        }
+    }
+    busy.step();
 }
