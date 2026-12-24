@@ -144,17 +144,23 @@ uniform highp vec4 tint;
 uniform sampler2D base_image;
 uniform bool textured;
 uniform float alpha_cutoff;
+#ifndef UNLIT
 uniform float dissolve;
 uniform highp vec2 fog_range;
 uniform vec3 fog_color;
+#endif
 out vec4 output_color;
 void main() {
+#if !defined(INSTANCED) && !defined(UNLIT)
+    // Only individual lit draws can dissolve. Omit the coverage lookup
+    // from the many overlapping fragments of a particle burst.
     if (dissolve > 0.0) {
         // Ordered coverage preserves depth writes without a sorted transparent pass.
         const int bayer[16] = int[16](0,8,2,10, 12,4,14,6, 3,11,1,9, 15,7,13,5);
         ivec2 cell = ivec2(gl_FragCoord.xy) & 3;
         if (float(bayer[cell.y*4+cell.x])+0.5 < dissolve*16.0) discard;
     }
+#endif
     vec4 texel = textured ? texture(base_image, uv) : vec4(1.0);
 #ifndef UNLIT
     if (tint.w == 2.0) {
@@ -164,14 +170,14 @@ void main() {
 #endif
     if (alpha_cutoff >= 0.0 && texel.a * opacity < alpha_cutoff) discard;
     vec3 color = vertex_color * texel.rgb;
-    if (fog_range.y > 0.0) {
-        highp float fog = smoothstep(fog_range.x, fog_range.y, length(eye_offset));
-        color = mix(color, fog_color, fog);
-    }
 #ifdef UNLIT
     float alpha = tint.a < 0.0 ? 1.0 : tint.a * texel.a * opacity;
     output_color = vec4(color, alpha);
 #else
+    if (fog_range.y > 0.0) {
+        highp float fog = smoothstep(fog_range.x, fog_range.y, length(eye_offset));
+        color = mix(color, fog_color, fog);
+    }
     output_color = vec4(color, 1.0);
 #endif
 }
