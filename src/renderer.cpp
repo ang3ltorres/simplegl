@@ -95,7 +95,10 @@ uniform int image_kind; // 0 straight alpha, 1 premultiplied, 2 solid
 uniform bool output_premultiplied;
 out vec4 output_color;
 void main() {
-    vec4 sample_color = image_kind == 2 ? vec4(1.0) : texture(image, texture_uv);
+    // Valid sprite UVs are in [0,1]. A rectangle inside a textured batch
+    // has a constant negative U and needs no lookup. 2D textures have one mip.
+    vec4 sample_color = image_kind == 2 || texture_uv.x < -0.5
+                        ? vec4(1.0) : textureLod(image, texture_uv, 0.0);
     // Offscreen compositing keeps associated (premultiplied) RGB, avoiding
     // dark edges when transparent layers are sampled, filtered and tinted.
     if (image_kind == 1 && !output_premultiplied) {
@@ -522,7 +525,7 @@ struct Device {
     }
 
     void append(Instance& instance, GLuint texture, const DrawOptions& options, bool premultiplied, bool triangle) {
-        if (count == capacity || (count != 0 && (batch_texture != texture || triangle != triangles))) {
+        if (count == capacity || (count != 0 && ((texture && batch_texture != texture) || triangle != triangles))) {
             flush();
         }
         if (count == 0) {
@@ -530,9 +533,12 @@ struct Device {
             triangles = triangle;
             batch_premultiplied = premultiplied;
         }
-        if (texture == 0) {
+        if (batch_texture == 0) {
             std::memcpy(instances.get() + count * solid_stride, &instance, solid_stride);
         } else {
+            // Text and label backgrounds can alternate without flushing.
+            // Pure fills retain their compact stride and painter order.
+            if (!texture) instance.uv.x = -1.0f;
             if (options.flip_x) {
                 instance.uv.x += instance.uv.width;
                 instance.uv.width = -instance.uv.width;

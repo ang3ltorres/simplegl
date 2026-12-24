@@ -184,6 +184,18 @@ void textures_and_order(Renderer& renderer) {
     expect(renderer.stats().uploaded_bytes == 5 * 44, "textured batches keep full UV precision");
     renderer.end();
 
+    renderer.begin(black);
+    renderer.draw(second, {0, 0, 32, 32});
+    renderer.fill_rect({8, 8, 16, 16}, {255, 0, 0, 128}, {.flip_x = true});
+    renderer.draw(second, {16, 8, 16, 16});
+    renderer.fill_rect({32, 0, 16, 16}, green);
+    image.read(renderer);
+    expect(renderer.stats().draw_calls == 1, "interleaved fills keep the current texture batch");
+    near_color(image.at(12, 12), {128, 0, 127, 255}, "solid over texture");
+    near_color(image.at(20, 12), blue, "texture over solid");
+    near_color(image.at(40, 12), green, "solid after texture");
+    renderer.end();
+
     renderer.begin();
     renderer.draw(second, {0, 0, 8, 8});
     // Creating/binding another texture must not corrupt the pending texture binding.

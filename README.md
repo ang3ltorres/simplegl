@@ -715,10 +715,11 @@ that canvas at different scales, rotations and tints. It needs no external asset
 
 - One draw call per adjacent texture/state batch, up to the configured capacity.
   Overflow flushes automatically without dropping sprites or growing storage.
-- Solid rectangles upload **28 bytes** each for a six-float affine transform
-  and four byte-sized color channels. Textured quads upload **44 bytes** each,
-  including a four-float UV rectangle. The shader generates four strip vertices
-  using `gl_VertexID`.
+- Solid batches upload **28 bytes** per rectangle for a six-float affine transform
+  and four byte-sized color channels. Textured batches upload **44 bytes** per
+  quad, including a four-float UV rectangle. Fills following a sprite or glyph
+  can share its textured batch, preserving painter order without another draw.
+  The shader generates four strip vertices using `gl_VertexID`.
 - The fixed staging buffer is allocated once without initialization. At the
   default capacity of 4096, CPU instance storage is **180,224 bytes (176 KiB)**.
   Normal draws and state changes do not allocate C++ heap storage.
