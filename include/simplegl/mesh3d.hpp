@@ -199,8 +199,17 @@ struct AnimatedMesh {
     std::vector<AnimationClip> clips;
 };
 
+struct AnimatedMeshData {
+    MeshData mesh;
+    std::vector<std::string> joints;
+    std::vector<AnimationClip> clips;
+};
+
 // One skin with synchronized, evenly spaced LINEAR translation, rotation and scale keys.
 // Precompute the joint matrices once. Instances only interpolate and upload a palette.
+// Use the CPU overload to customize textures or geometry before the first upload.
+[[nodiscard]] AnimatedMeshData load_animated_gltf(const char* path, bool load_textures = false);
+
 // Optionally return the bind mesh for deriving alternate geometry without parsing twice.
 // Normals are always loaded. Enable load_textures to retain material batches and UVs.
 [[nodiscard]] AnimatedMesh load_animated_gltf(Renderer3D& renderer, const char* path,

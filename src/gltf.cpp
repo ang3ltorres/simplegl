@@ -532,7 +532,7 @@ void append_primitive(MeshData& mesh, const fg::Asset& asset, const Geometry& pa
 
 struct SceneNode { std::size_t index, parent; };
 
-void load_clips(const fg::Asset& asset, AnimatedMesh& model, std::span<const SceneNode> order,
+void load_clips(const fg::Asset& asset, AnimatedMeshData& model, std::span<const SceneNode> order,
                 const std::vector<bool>& visited) {
     const auto& skin = asset.skins.front();
     for (auto joint : skin.joints) model.joints.emplace_back(asset.nodes[joint].name);
@@ -608,7 +608,7 @@ void load_clips(const fg::Asset& asset, AnimatedMesh& model, std::span<const Sce
     }
 }
 
-MeshData flatten(const fg::Asset& asset, const GltfOptions& options, Mat4* root_transform, AnimatedMesh* animated = nullptr) {
+MeshData flatten(const fg::Asset& asset, const GltfOptions& options, Mat4* root_transform, AnimatedMeshData* animated = nullptr) {
     if (asset.scenes.empty()) fail("file contains no glTF scene");
     const auto& scene = at(asset.scenes, asset.defaultScene.value_or(0), "invalid glTF scene index");
     struct PendingNode {
@@ -695,7 +695,7 @@ MeshData flatten(const fg::Asset& asset, const GltfOptions& options, Mat4* root_
     if (options.load_textures) batch_materials(result);
     return result;
 }
-MeshData load_mesh(const char* path, const GltfOptions& options, Mat4* root_transform, AnimatedMesh* animated = nullptr) {
+MeshData load_mesh(const char* path, const GltfOptions& options, Mat4* root_transform, AnimatedMeshData* animated = nullptr) {
     if (!path || !*path) throw std::invalid_argument("glTF path must not be empty");
     try {
         const std::filesystem::path file(path);
@@ -717,12 +717,17 @@ MeshData load_mesh(const char* path, const GltfOptions& options, Mat4* root_tran
 }
 } // namespace
 
-AnimatedMesh load_animated_gltf(Renderer3D& renderer, const char* path, MeshData* bind_mesh, bool load_textures) {
-    AnimatedMesh result;
-    auto data = load_mesh(path, {.load_normals = true, .load_textures = load_textures}, nullptr, &result);
-    result.mesh = renderer.create_mesh(data);
-    if (bind_mesh) *bind_mesh = std::move(data);
+AnimatedMeshData load_animated_gltf(const char* path, bool load_textures) {
+    AnimatedMeshData result;
+    result.mesh = load_mesh(path, {.load_normals = true, .load_textures = load_textures}, nullptr, &result);
     return result;
+}
+
+AnimatedMesh load_animated_gltf(Renderer3D& renderer, const char* path, MeshData* bind_mesh, bool load_textures) {
+    auto data = load_animated_gltf(path, load_textures);
+    auto mesh = renderer.create_mesh(data.mesh);
+    if (bind_mesh) *bind_mesh = std::move(data.mesh);
+    return {std::move(mesh), std::move(data.joints), std::move(data.clips)};
 }
 
 static void sample_clip(const AnimationClip& clip, float seconds, std::span<Mat4> palette, bool loop) {

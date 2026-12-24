@@ -92,6 +92,11 @@ void math_and_loader() {
     expect_throw<std::runtime_error>([] { (void)load_gltf(SIMPLEGL_GLTF_FIXTURES "/gltf/broken.gltf"); }, "malformed glTF");
     expect_throw<std::runtime_error>([] { (void)load_gltf(SIMPLEGL_GLTF_FIXTURES "/missing.glb"); }, "missing GLB");
     expect_throw<std::invalid_argument>([] { (void)load_gltf(nullptr); }, "null glTF path");
+    const auto rig = load_animated_gltf(SIMPLEGL_GLTF_FIXTURES "/gltf/skinned_normals.gltf", true);
+    expect(rig.mesh.skin.size() == 12 && rig.mesh.draw_ranges.size() == 2 && rig.joints.size() == 2 &&
+           !rig.clips.empty() && rig.clips.front().joint_count == 2, "CPU animation import works before renderer creation");
+    expect_throw<std::runtime_error>([] { (void)load_animated_gltf(SIMPLEGL_GLTF_FIXTURES "/gltf/strip.gltf"); },
+                                     "static scene is not an animated rig");
     std::puts("PASS 3D math, GLB, glTF external buffers, scene transforms, winding, colors, and input errors");
 }
 

@@ -407,6 +407,11 @@ scene.draw_lit(lit_mesh, simplegl::rotation_y(0.4f), view_projection, eye);
 renderer.end();
 ```
 
+Use `auto model = load_animated_gltf(path, true)` to read a skinned model
+without creating a renderer. For example, set `process_rgba` on each of
+`model.mesh.textures` before calling `scene.create_mesh(model.mesh)`.
+The joint names and precomputed clips stay in `model.joints` and `model.clips`.
+
 Use `load_animated_gltf(scene, path, &bind_mesh, true)` for a textured
 character with a CPU copy of the bind pose. When deriving a second mesh
 from that geometry, leave its `textures` array empty and keep the material
