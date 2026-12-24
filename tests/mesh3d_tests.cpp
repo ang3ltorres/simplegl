@@ -194,6 +194,64 @@ void animated_triangle() {
     renderer.end();
 }
 
+void lit_instances() {
+    Renderer renderer(options());
+    Renderer3D scene(renderer);
+    auto data = triangle(0, {255,255,255,255});
+    data.normals.assign(3, Vec3{0,0,1});
+    const auto rigid = scene.create_mesh(data);
+    data.skin.assign(3, SkinVertex{{0,1}, {.5f,.5f}});
+    const auto skinned = scene.create_mesh(data);
+    const PhongLighting light{.ambient = 1, .diffuse = 0, .specular = 0};
+    const Mat4 small = scaling({.4f,.4f,1});
+    const Vec3 eye{0,0,1};
+    std::array<LitInstance,3> copies{{
+        {translation({-.5f,0,0})*small, red},
+        {translation({4,0,0})*small, yellow},
+        {translation({.5f,0,0})*small, blue}
+    }};
+    std::vector<Color> image(64*64);
+    expect_throw<std::logic_error>([&] { scene.draw_lit_instances(rigid,copies,{},eye); }, "instances need a frame");
+    renderer.begin();
+    scene.draw_lit_instances(rigid,copies,{},eye,light,true);
+    renderer.read_pixels(image);
+    color_is(pixel(image,16,32),red,"instance tint left");
+    color_is(pixel(image,48,32),blue,"instance tint right");
+    expect(renderer.stats().draw_calls==1 && renderer.stats().triangles==2, "batch skips offscreen copies");
+    renderer.end();
+
+    renderer.begin();
+    copies[2].model = copies[2].model * scaling({-1,1,1});
+    scene.draw_lit_instances(rigid,copies,{},eye,light,true);
+    renderer.read_pixels(image);
+    color_is(pixel(image,48,32),blue,"mirrored instance winding");
+    expect(renderer.stats().draw_calls==2, "split mirrored winding");
+    renderer.end();
+
+    renderer.begin();
+    copies[0].model = copies[2].model = small;
+    std::array<Mat4,6> poses{};
+    poses[1] = translation({-2.5f,0,0});
+    poses[5] = translation({2.5f,0,0});
+    expect_throw<std::invalid_argument>([&] { scene.draw_lit_instances(skinned,copies,{},eye); }, "missing poses");
+    expect_throw<std::invalid_argument>([&] {
+        scene.draw_lit_instances(skinned,copies,{},eye,light,false,{},std::span(poses).first(5));
+    }, "truncated poses");
+    scene.draw_lit_instances(skinned,copies,{},eye,light,false,{},poses);
+    renderer.read_pixels(image);
+    color_is(pixel(image,16,32),red,"first skinned pose");
+    color_is(pixel(image,48,32),blue,"pose following a culled instance");
+    expect(renderer.stats().draw_calls==1 && renderer.stats().triangles==2, "independent palettes");
+    renderer.end();
+
+    renderer.begin();
+    std::array<LitInstance,100> crowd{};
+    scene.draw_lit_instances(rigid,crowd,{},eye,light);
+    expect(renderer.stats().draw_calls>1 && renderer.stats().draw_calls<100 &&
+           renderer.stats().triangles==100, "bounded instance stream retains every copy");
+    renderer.end();
+}
+
 void depth_and_pipeline() {
     Renderer renderer(options());
     Renderer3D scene(renderer);
@@ -477,6 +535,7 @@ int main() {
         math_and_loader();
         phong_gouraud();
         animated_triangle();
+        lit_instances();
         depth_and_pipeline();
         frustum_culling();
         textured_cutout();

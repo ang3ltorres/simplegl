@@ -43,13 +43,25 @@ layout(location = 2) in vec3 normal;
 #ifdef SKINNED
 layout(location = 4) in uvec4 joints;
 layout(location = 5) in vec4 weights;
+#ifndef INSTANCED
 uniform mat4 bones[48];
 #endif
+#endif
+#ifdef INSTANCED
+// Leave room for lighting on GLES 3.0's minimum 256 vertex uniform vectors.
+uniform vec4 poses[240];
+uniform int stride;
+flat out highp vec4 tint;
+mat4 matrix_at(int index) {
+    return mat4(poses[index], poses[index+1], poses[index+2], poses[index+3]);
+}
+#else
 uniform mat4 mvp;
 uniform mat4 model;
 uniform mat3 normal_transform;
 uniform vec2 texture_offset;
 uniform highp vec4 tint; // RGB multiplier and lit tint mask selection.
+#endif
 uniform vec3 eye;
 uniform vec3 toward_light;
 uniform vec3 light_color;
@@ -60,13 +72,26 @@ out highp vec3 eye_offset;
 out mediump float opacity;
 out mediump vec3 vertex_color;
 void main() {
+#ifdef INSTANCED
+    int base = gl_InstanceID * stride;
+    mat4 mvp = matrix_at(base);
+    mat4 model = matrix_at(base+4);
+    mat3 normal_transform = mat3(poses[base+8].xyz, poses[base+9].xyz, poses[base+10].xyz);
+    tint = poses[base+11];
+    vec2 texture_offset = poses[base+12].xy;
+#endif
     uv = texcoord + texture_offset;
     opacity = tint.w == 1.0 ? 1.0 : color.a;
     vec4 p = vec4(position, 1.0);
     vec3 n = normal;
 #ifdef SKINNED
-    mat4 skin = weights.x * bones[joints.x] + weights.y * bones[joints.y]
-              + weights.z * bones[joints.z] + weights.w * bones[joints.w];
+#ifdef INSTANCED
+#define BONE(i) matrix_at(base + 13 + 4 * int(i))
+#else
+#define BONE(i) bones[i]
+#endif
+    mat4 skin = weights.x * BONE(joints.x) + weights.y * BONE(joints.y)
+              + weights.z * BONE(joints.z) + weights.w * BONE(joints.w);
     p = skin * p;
     n = mat3(skin) * n;
 #endif
@@ -96,7 +121,11 @@ in mediump vec3 vertex_color;
 in mediump float opacity;
 in highp vec2 uv;
 in highp vec3 eye_offset;
+#ifdef INSTANCED
+flat in highp vec4 tint;
+#else
 uniform highp vec4 tint;
+#endif
 uniform sampler2D base_image;
 uniform bool textured;
 uniform float alpha_cutoff;
@@ -250,26 +279,34 @@ struct Renderer3DState {
     struct LitProgram {
         GLuint id{};
         GLint texture_offset{}, dissolve{}, mvp{}, model{}, normal{}, tint{}, eye{}, direction{}, color{}, phong{}, textured{}, cutoff{};
-        GLint fog_range{}, fog_color{}, bones{};
+        GLint fog_range{}, fog_color{}, bones{}, poses{}, stride{};
     };
     std::shared_ptr<Device> device;
     GLuint program{};
     GLint mvp_uniform{};
     GLint tint_uniform{}, textured_uniform{}, cutoff_uniform{};
-    LitProgram regular, animated;
+    LitProgram regular, animated, copies, animated_copies;
 
     void submit(const Mesh3DState* mesh, const Mat4& mvp, bool cull, bool mirrored,
                 GLint textured_location, GLint cutoff_location, auto setup, std::span<const Mat4> palette = {},
                 Blend blend = Blend::opaque);
 
-    void init_lit(bool skinned) {
-        auto& lit = skinned ? animated : regular;
+    void init_lit(bool skinned, bool instanced = false) {
+        auto& lit = instanced ? (skinned ? animated_copies : copies) : (skinned ? animated : regular);
         if (lit.id) return;
         static_assert(max_skin_joints == 48);
         std::string shader(lit_vertex_shader);
         if (skinned) shader.insert(shader.find('\n') + 1, "#define SKINNED\n");
-        lit.id = RenderAccess::compile_program(shader.c_str(), fragment_shader);
-        if (skinned) lit.bones = glGetUniformLocation(lit.id, "bones[0]");
+        std::string fragment(fragment_shader);
+        if (instanced) {
+            shader.insert(shader.find('\n') + 1, "#define INSTANCED\n");
+            fragment.insert(fragment.find('\n') + 1, "#define INSTANCED\n");
+        }
+        lit.id = RenderAccess::compile_program(shader.c_str(), fragment.c_str());
+        if (instanced) {
+            lit.poses = glGetUniformLocation(lit.id, "poses[0]");
+            lit.stride = glGetUniformLocation(lit.id, "stride");
+        } else if (skinned) lit.bones = glGetUniformLocation(lit.id, "bones[0]");
         lit.texture_offset = glGetUniformLocation(lit.id, "texture_offset");
         lit.dissolve = glGetUniformLocation(lit.id, "dissolve");
         lit.mvp = glGetUniformLocation(lit.id, "mvp");
@@ -291,6 +328,8 @@ struct Renderer3DState {
             glDeleteProgram(program);
             glDeleteProgram(regular.id);
             glDeleteProgram(animated.id);
+            glDeleteProgram(copies.id);
+            glDeleteProgram(animated_copies.id);
         }
     }
 };
@@ -529,19 +568,11 @@ Mesh3D Renderer3D::create_mesh(const MeshData& data, const Mesh3D* texture_sourc
     return Mesh3D(std::move(mesh));
 }
 
-void detail::Renderer3DState::submit(const Mesh3DState* mesh, const Mat4& mvp, bool cull, bool mirrored,
-                                     GLint textured_location, GLint cutoff_location, auto setup, std::span<const Mat4> palette, Blend blend) {
-    if (!mesh || mesh->device != device) {
-        throw std::invalid_argument("3D mesh is empty or belongs to another graphics context");
-    }
-    const Frustum frustum(mvp);
-    const auto ranges = mesh->ranges.empty() ? std::span(&mesh->single, 1) : std::span(mesh->ranges);
-    const auto visible = [&](const auto& range) { return frustum.visible(range.bounds, palette); };
-    auto first = std::ranges::find_if(ranges, visible);
-    RenderAccess::prepare_3d(device, first != ranges.end(), cull, mirrored, blend);
-    if (first == ranges.end()) return;
-
-    setup();
+namespace detail {
+static void draw_ranges(const Mesh3DState* mesh, std::span<const Mesh3DState::DrawRange> ranges,
+                        GLint textured_location, GLint cutoff_location, auto visible, GLsizei copies) {
+    const auto& device = mesh->device;
+    auto first = ranges.begin();
     glBindVertexArray(mesh->vao);
     bool textured = first->texture != 0;
     float cutoff = first->alpha_cutoff;
@@ -573,9 +604,27 @@ void detail::Renderer3DState::submit(const Mesh3DState* mesh, const Mat4& mvp, b
                it[1].alpha_cutoff == cutoff && visible(it[1])) {
             count += (++it)->index_count;
         }
-        glDrawElements(GL_TRIANGLES, count, mesh->index_type, offset);
-        RenderAccess::record_triangles(device, static_cast<std::size_t>(count) / 3);
+        if (copies == 1) glDrawElements(GL_TRIANGLES, count, mesh->index_type, offset);
+        else glDrawElementsInstanced(GL_TRIANGLES, count, mesh->index_type, offset, copies);
+        RenderAccess::record_triangles(device, static_cast<std::size_t>(count) / 3 * static_cast<std::size_t>(copies));
     }
+}
+}
+
+void detail::Renderer3DState::submit(const Mesh3DState* mesh, const Mat4& mvp, bool cull, bool mirrored,
+                                     GLint textured_location, GLint cutoff_location, auto setup, std::span<const Mat4> palette, Blend blend) {
+    if (!mesh || mesh->device != device) {
+        throw std::invalid_argument("3D mesh is empty or belongs to another graphics context");
+    }
+    const Frustum frustum(mvp);
+    const auto ranges = mesh->ranges.empty() ? std::span(&mesh->single, 1) : std::span(mesh->ranges);
+    const auto visible = [&](const auto& range) { return frustum.visible(range.bounds, palette); };
+    auto first = std::ranges::find_if(ranges, visible);
+    RenderAccess::prepare_3d(device, first != ranges.end(), cull, mirrored, blend);
+    if (first == ranges.end()) return;
+
+    setup();
+    draw_ranges(mesh, std::span(first, ranges.end()), textured_location, cutoff_location, visible, 1);
 }
 
 void Renderer3D::draw(const Mesh3D& mesh, const Mat4& mvp, Color tint, bool cull_back_faces, Blend blend) {
@@ -590,11 +639,7 @@ void Renderer3D::draw(const Mesh3D& mesh, const Mat4& mvp, Color tint, bool cull
     }, {}, blend);
 }
 
-void Renderer3D::draw_lit(const Mesh3D& mesh, const Mat4& model, const Mat4& view_projection,
-                          Vec3 eye, const PhongLighting& light, Color tint, bool cull_back_faces,
-                          const std::optional<DistanceFog>& fog, std::span<const Mat4> palette, float dissolve,
-                          Vec2 texture_offset) {
-    if (!mesh.state_ || !mesh.state_->normals) throw std::invalid_argument("lit drawing requires mesh normals");
+static detail::NormalTransform checked_normal(const Mat4& model, Vec2 texture_offset) {
     if (!std::isfinite(texture_offset.x) || !std::isfinite(texture_offset.y))
         throw std::invalid_argument("texture offset must be finite");
     const auto& m = model.values;
@@ -603,6 +648,10 @@ void Renderer3D::draw_lit(const Mesh3D& mesh, const Mat4& model, const Mat4& vie
     }
     const auto normal = detail::normal_transform({m[0], m[1], m[2]}, {m[4], m[5], m[6]}, {m[8], m[9], m[10]});
     if (!normal.valid) throw std::invalid_argument("lit model transform must be invertible");
+    return normal;
+}
+
+static Vec3 checked_light(Vec3 eye, const PhongLighting& light, const std::optional<DistanceFog>& fog, float dissolve) {
     const Vec3 direction = detail::unit_normal(light.toward_light);
     const auto strength = [](float value) { return value >= 0 && value <= 1; };
     if (!strength(dissolve) || !detail::finite(eye) || direction == Vec3{} || !strength(light.ambient) ||
@@ -614,6 +663,30 @@ void Renderer3D::draw_lit(const Mesh3D& mesh, const Mat4& model, const Mat4& vie
                 fog->start_distance < 0.0f || fog->end_distance <= fog->start_distance)) {
         throw std::invalid_argument("fog requires finite distances with 0 <= start < end");
     }
+    return direction;
+}
+
+static void upload_light(const detail::Renderer3DState::LitProgram& lit, Vec3 eye, const PhongLighting& light,
+                         Vec3 direction, const std::optional<DistanceFog>& fog) {
+    glUniform3f(lit.eye, eye.x, eye.y, eye.z);
+    glUniform3f(lit.direction, direction.x, direction.y, direction.z);
+    upload_color(lit.color, light.light_color);
+    glUniform4f(lit.phong, light.ambient, light.diffuse, light.specular, light.shininess);
+    if (fog) {
+        glUniform2f(lit.fog_range, fog->start_distance, fog->end_distance);
+        upload_color(lit.fog_color, fog->color);
+    } else {
+        glUniform2f(lit.fog_range, 0.0f, 0.0f);
+    }
+}
+
+void Renderer3D::draw_lit(const Mesh3D& mesh, const Mat4& model, const Mat4& view_projection,
+                          Vec3 eye, const PhongLighting& light, Color tint, bool cull_back_faces,
+                          const std::optional<DistanceFog>& fog, std::span<const Mat4> palette, float dissolve,
+                          Vec2 texture_offset) {
+    if (!mesh.state_ || !mesh.state_->normals) throw std::invalid_argument("lit drawing requires mesh normals");
+    const auto normal = checked_normal(model, texture_offset);
+    const auto direction = checked_light(eye, light, fog, dissolve);
     const Mat4 mvp = view_projection * model;
     if (palette.size() < mesh.state_->required_joints || palette.size() > max_skin_joints ||
         (mesh.state_->skin == 0) != palette.empty()) throw std::invalid_argument("palette does not match mesh");
@@ -629,17 +702,84 @@ void Renderer3D::draw_lit(const Mesh3D& mesh, const Mat4& model, const Mat4& vie
         glUniformMatrix3fv(lit.normal, 1, GL_FALSE, normal.matrix.data());
         glUniform4f(lit.tint, tint.r * channel, tint.g * channel, tint.b * channel,
                     static_cast<float>(mesh.state_->tint_mask));
-        glUniform3f(lit.eye, eye.x, eye.y, eye.z);
-        glUniform3f(lit.direction, direction.x, direction.y, direction.z);
-        upload_color(lit.color, light.light_color);
-        glUniform4f(lit.phong, light.ambient, light.diffuse, light.specular, light.shininess);
-        if (fog) {
-            glUniform2f(lit.fog_range, fog->start_distance, fog->end_distance);
-            upload_color(lit.fog_color, fog->color);
-        } else {
-            glUniform2f(lit.fog_range, 0.0f, 0.0f);
-        }
+        upload_light(lit, eye, light, direction, fog);
     }, palette);
+}
+
+void Renderer3D::draw_lit_instances(const Mesh3D& mesh, std::span<const LitInstance> instances,
+                                    const Mat4& view_projection, Vec3 eye, const PhongLighting& light,
+                                    bool cull_back_faces, const std::optional<DistanceFog>& fog,
+                                    std::span<const Mat4> palettes) {
+    if (instances.empty() && palettes.empty()) return;
+    if (instances.size() == 1) {
+        const auto& instance = instances.front();
+        draw_lit(mesh, instance.model, view_projection, eye, light, instance.tint, cull_back_faces,
+                 fog, palettes, 0, instance.texture_offset);
+        return;
+    }
+    const auto* data = mesh.state_.get();
+    if (!data || !data->normals || data->device != state_->device)
+        throw std::invalid_argument("lit instances require a mesh with normals on this renderer");
+    if (instances.empty() || palettes.size() % instances.size())
+        throw std::invalid_argument("one equal-sized palette required per instance");
+    const auto joints = palettes.size() / instances.size();
+    if (joints < data->required_joints || joints > max_skin_joints || (data->skin == 0) != palettes.empty())
+        throw std::invalid_argument("palette does not match mesh");
+    const auto direction = checked_light(eye, light, fog, 0);
+    const auto ranges = data->ranges.empty() ? std::span(&data->single, 1) : std::span(data->ranges);
+    detail::RenderAccess::prepare_3d(state_->device, false, false, false, Blend::opaque);
+
+    // Match the shader's vec4 layout. Pack only visible poses and keep the
+    // stream bounded even for a large formation or a 48-joint skeleton.
+    constexpr std::size_t vectors = 240;
+    const std::size_t stride = 13 + 4*joints;
+    std::array<float, vectors*4> stream;
+    std::size_t count = 0;
+    bool mirrored = false;
+    bool started = false;
+    auto& lit = joints ? state_->animated_copies : state_->copies;
+    const auto flush = [&] {
+        if (!count) return;
+        detail::RenderAccess::prepare_3d(state_->device, true, cull_back_faces, mirrored, Blend::opaque);
+        if (!started) {
+            state_->init_lit(joints != 0, true);
+            glUseProgram(lit.id);
+            glUniform1i(lit.stride, static_cast<GLint>(stride));
+            upload_light(lit, eye, light, direction, fog);
+            started = true;
+        }
+        glUniform4fv(lit.poses, static_cast<GLsizei>(stride * count), stream.data());
+        detail::draw_ranges(data, ranges, lit.textured, lit.cutoff,
+                            [](const auto&) { return true; }, static_cast<GLsizei>(count));
+        count = 0;
+    };
+    for (std::size_t i = 0; i < instances.size(); ++i) {
+        const auto& [model, tint, uv] = instances[i];
+        const auto normal = checked_normal(model, uv);
+        const auto mvp = view_projection * model;
+        const Frustum frustum(mvp);
+        const auto palette = palettes.subspan(i*joints, joints);
+        if (std::ranges::none_of(ranges, [&](const auto& r) { return frustum.visible(r.bounds, palette); })) continue;
+        if ((count+1)*stride > vectors || (cull_back_faces && mirrored != normal.mirrored)) flush();
+        mirrored = normal.mirrored;
+        auto* out = stream.data() + 4*stride*count++;
+        out = std::copy_n(mvp.values.data(), 16, out);
+        out = std::copy_n(model.values.data(), 16, out);
+        for (unsigned column = 0; column < 3; ++column) {
+            out = std::copy_n(normal.matrix.data() + 3*column, 3, out);
+            *out++ = 0;
+        }
+        *out++ = tint.r * channel;
+        *out++ = tint.g * channel;
+        *out++ = tint.b * channel;
+        *out++ = static_cast<float>(data->tint_mask);
+        *out++ = uv.x;
+        *out++ = uv.y;
+        *out++ = 0;
+        *out++ = 0;
+        for (const auto& joint : palette) out = std::copy_n(joint.values.data(), 16, out);
+    }
+    flush();
 }
 
 } // namespace simplegl

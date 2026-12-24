@@ -105,6 +105,12 @@ namespace detail { struct Mesh3DState; struct Renderer3DState; }
 // Zero preserves the original color and one applies the full draw tint.
 enum class TintMask { none, vertex_alpha, texture_alpha };
 
+struct LitInstance {
+    Mat4 model;
+    Color tint{};
+    Vec2 texture_offset{};
+};
+
 class Mesh3D final {
 public:
     Mesh3D() noexcept;
@@ -153,6 +159,14 @@ public:
                   Vec3 eye, const PhongLighting& light = {}, Color tint = {},
                   bool cull_back_faces = false, const std::optional<DistanceFog>& fog = std::nullopt,
                   std::span<const Mat4> palette = {}, float dissolve = 0, Vec2 texture_offset = {});
+
+    // Opaque copies of one mesh. Skinned copies take one equally sized
+    // palette per instance, concatenated in instance order. Keep coplanar
+    // geometry that needs strict material ordering in separate draw_lit calls.
+    void draw_lit_instances(const Mesh3D& mesh, std::span<const LitInstance> instances,
+                            const Mat4& view_projection, Vec3 eye, const PhongLighting& light = {},
+                            bool cull_back_faces = false, const std::optional<DistanceFog>& fog = std::nullopt,
+                            std::span<const Mat4> palettes = {});
 
 private:
     std::unique_ptr<detail::Renderer3DState> state_;

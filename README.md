@@ -409,6 +409,14 @@ from that geometry, leave its `textures` array empty and keep the material
 indices and UVs. `scene.create_mesh(part, &character.mesh)` shares the
 uploaded texture set in the same context. Either mesh can be released first.
 
+Use `draw_lit_instances` for many opaque copies of one mesh. Pass a span of
+`LitInstance` transforms, tints and UV offsets. For animated meshes append
+one equally sized joint palette per copy, in the same order. The renderer
+culls whole copies, packs visible poses into a bounded stream and submits
+one instanced draw per material run. The first draw compiles the relevant
+GLES variant. Keep order-sensitive coplanar surfaces, fades and transparent
+effects in their own passes.
+
 The last `draw_lit` argument is a normalized UV offset, useful for scrolling
 tracks or belts without a vertex upload. The unlit `draw` overload accepts
 `Blend::alpha` or `Blend::additive` after the culling flag. Render opaque
