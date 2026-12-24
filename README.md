@@ -420,6 +420,11 @@ from that geometry, leave its `textures` array empty and keep the material
 indices and UVs. `scene.create_mesh(part, &character.mesh)` shares the
 uploaded texture set in the same context. Either mesh can be released first.
 
+For a pose that stays fixed, call `bake_pose(part, palette)` before uploading
+the CPU geometry. It updates positions, normals and bounds, keeps material
+ranges and UVs and releases the weights. Instances can then share that pose
+using ordinary model transforms without sending joint matrices every frame.
+
 Allocate a palette of `clip.joint_count` matrices once per independent pose.
 Use `clip.sample(seconds, palette)` to loop or `clip.sample_clamped(seconds, palette)`
 to play a motion once. The latter holds the first pose before time zero and the

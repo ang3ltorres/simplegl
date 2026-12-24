@@ -61,6 +61,11 @@ struct MeshData {
     std::vector<SkinVertex> skin{};
 };
 
+// Freeze a skinned mesh before upload. Uses the lit shader's blend for
+// positions and normals, updates the bounds and discards the skin weights.
+// An invalid pose or skin throws std::invalid_argument without changing the mesh.
+void bake_pose(MeshData& mesh, std::span<const Mat4> palette);
+
 struct GltfOptions {
     bool load_normals{false}; // Load authored normals or generate flat face normals.
     bool load_textures{false}; // Base-color textures and opaque, cutout or blended materials.

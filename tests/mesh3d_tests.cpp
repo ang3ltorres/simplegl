@@ -231,6 +231,31 @@ void animated_triangle() {
     renderer.read_pixels(pixels);
     color_is(pixel(pixels, 32, 32), red, "weighted joints move the triangle into view");
     renderer.end();
+
+    const auto first = data.vertices[0].position;
+    data.skin[2].joints[1] = 2;
+    expect_throw<std::invalid_argument>([&] { bake_pose(data, pose); }, "missing joint while baking");
+    expect(data.vertices[0].position == first && data.skin.size() == 3, "failed bake preserves input");
+    data.skin[2] = data.skin[0];
+    auto bent = data;
+    bake_pose(data, pose);
+    expect(data.skin.empty() && near(data.bounds.min.x, 1.1f) && near(data.bounds.max.x, 2.9f),
+           "baked triangle bounds");
+    const auto frozen = scene.create_mesh(data);
+    expect(frozen.gpu_bytes() < mesh.gpu_bytes(), "baked mesh drops skin stream");
+    renderer.begin();
+    scene.draw_lit(frozen, translation({-2, 0, 0}), {}, {0, 0, 1}, light);
+    std::vector<Color> result(pixels.size());
+    renderer.read_pixels(result);
+    renderer.end();
+    for (std::size_t i = 0; i < pixels.size(); ++i)
+        color_is(result[i], pixels[i], "baked and GPU-skinned triangles agree");
+
+    pose[1] = rotation_y(1.57079633f);
+    bake_pose(bent, pose);
+    const auto n = bent.normals.front();
+    expect(near(n.x, .70710678f) && near(n.z, .70710678f), "weights blend normals before normalization");
+    expect_throw<std::invalid_argument>([&] { bake_pose(bent, pose); }, "cannot bake twice");
 }
 
 void lit_instances() {

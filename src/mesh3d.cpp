@@ -279,6 +279,15 @@ struct Frustum {
     }
 };
 
+void check_weights(const SkinVertex& vertex) {
+    float sum = 0;
+    for (float weight : vertex.weights) {
+        if (!(weight >= 0)) throw std::invalid_argument("invalid joint weight");
+        sum += weight;
+    }
+    if (std::abs(sum - 1.0f) > 1e-4f) throw std::invalid_argument("skin weights must sum to one");
+}
+
 Frustum::Box range_bounds(const MeshData& data, std::span<const std::uint32_t> indices) {
     // Procedural meshes need not set MeshData::bounds. Use the actual indexed
     // positions so unused vertices cannot inflate a material's bounds.
@@ -293,6 +302,51 @@ Frustum::Box range_bounds(const MeshData& data, std::span<const std::uint32_t> i
                                 std::abs(high.x), std::abs(high.y), std::abs(high.z)});
     return {low * 0.5f + high * 0.5f, high * 0.5f - low * 0.5f, scale};
 }
+}
+
+void bake_pose(MeshData& mesh, std::span<const Mat4> palette) {
+    const auto count = mesh.vertices.size();
+    if (!count || mesh.skin.size() != count || mesh.normals.size() != count)
+        throw std::invalid_argument("skinning requires weights and normals for every vertex");
+    for (const auto& joint : palette) {
+        const auto& m = joint.values;
+        if (m[3] != 0 || m[7] != 0 || m[11] != 0 || std::abs(m[15] - 1) > 1e-4f ||
+            !std::ranges::all_of(m, [](float x) { return std::isfinite(x); }))
+            throw std::invalid_argument("expected finite affine skin matrices");
+    }
+    // Only stage the two changing streams. Large texture and index buffers
+    // stay in place even when the last vertex has an invalid influence.
+    auto vertices = mesh.vertices;
+    std::vector<Vec3> normals(count);
+    Bounds3D box{};
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto& skin = mesh.skin[i];
+        check_weights(skin);
+        Vec3 position{}, normal{};
+        for (unsigned j = 0; j < 4; ++j) {
+            if (skin.joints[j] >= palette.size()) throw std::invalid_argument("missing joint in skin palette");
+            if (!skin.weights[j]) continue;
+            const auto& m = palette[skin.joints[j]].values;
+            const auto rotate = [&](Vec3 v) {
+                return Vec3{m[0]*v.x + m[4]*v.y + m[8]*v.z,
+                            m[1]*v.x + m[5]*v.y + m[9]*v.z,
+                            m[2]*v.x + m[6]*v.y + m[10]*v.z};
+            };
+            position = position + (rotate(vertices[i].position) + Vec3{m[12], m[13], m[14]}) * skin.weights[j];
+            normal = normal + rotate(mesh.normals[i]) * skin.weights[j];
+        }
+        normals[i] = detail::unit_normal(normal);
+        if (!detail::finite(position) || normals[i] == Vec3{})
+            throw std::invalid_argument("invalid skinned position or normal");
+        vertices[i].position = position;
+        if (i == 0) box = {position, position};
+        box.min = {std::min(box.min.x, position.x), std::min(box.min.y, position.y), std::min(box.min.z, position.z)};
+        box.max = {std::max(box.max.x, position.x), std::max(box.max.y, position.y), std::max(box.max.z, position.z)};
+    }
+    mesh.vertices = std::move(vertices);
+    mesh.normals = std::move(normals);
+    mesh.bounds = box;
+    std::vector<SkinVertex>().swap(mesh.skin);
 }
 
 namespace detail {
@@ -551,12 +605,7 @@ Mesh3D Renderer3D::create_mesh(const MeshData& data, const Mesh3D* texture_sourc
             throw std::invalid_argument("skinning requires weights and normals for every vertex");
         mesh->influences = 1;
         for (const auto& vertex : data.skin) {
-            float sum = 0;
-            for (float weight : vertex.weights) {
-                if (!(weight >= 0)) throw std::invalid_argument("invalid joint weight");
-                sum += weight;
-            }
-            if (std::abs(sum - 1.0f) > 1e-4f) throw std::invalid_argument("skin weights must sum to one");
+            check_weights(vertex);
             const auto& w = vertex.weights;
             if (w[2] || w[3]) mesh->influences = 4;
             else if (w[0] != 1 || w[1]) mesh->influences = std::max(mesh->influences, 2);
