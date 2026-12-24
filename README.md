@@ -415,7 +415,9 @@ one equally sized joint palette per copy, in the same order. The renderer
 culls whole copies, packs visible poses into a bounded stream and submits
 one instanced draw per material run. The first draw compiles the relevant
 GLES variant. Keep order-sensitive coplanar surfaces, fades and transparent
-effects in their own passes.
+effects in their own passes. The renderer sizes lit batches using the
+context's vertex uniform limit. It reserves space for lighting and shares
+up to 32 KiB of scratch memory across skinned and rigid batches.
 
 For a stream of tracers or sorted billboards, `draw_instances` takes
 `UnlitInstance` matrices and colors with a shared blend mode. Single-range

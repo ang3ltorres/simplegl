@@ -16,7 +16,7 @@
 
 namespace simplegl {
 namespace {
-constexpr std::size_t instance_vectors = 240;
+constexpr std::size_t unlit_vectors = 240;
 constexpr const char* vertex_shader = R"glsl(#version 300 es
 precision highp float;
 layout(location = 0) in vec3 position;
@@ -60,8 +60,7 @@ uniform mat4 bones[48];
 #endif
 #endif
 #ifdef INSTANCED
-// Leave room for lighting on GLES 3.0's minimum 256 vertex uniform vectors.
-uniform vec4 poses[240];
+uniform vec4 poses[POSE_VECTORS];
 uniform int stride;
 flat out highp vec4 tint;
 mat4 matrix_at(int index) {
@@ -309,6 +308,14 @@ struct Renderer3DState {
     GLint mvp_uniform{};
     GLint tint_uniform{}, textured_uniform{}, cutoff_uniform{};
     LitProgram regular, animated, copies, animated_copies;
+    std::size_t pose_vectors{};
+    std::unique_ptr<float[]> pose_stream;
+
+    std::size_t batch_vectors(bool skinned) const {
+        // Large palettes benefit from fewer uploads. Keep rigid batches
+        // small so a driver needn't reserve a full skin buffer per draw.
+        return skinned ? pose_vectors : std::min<std::size_t>(pose_vectors, 496);
+    }
 
     void submit(const Mesh3DState* mesh, const Mat4& mvp, bool cull, bool mirrored,
                 GLint textured_location, GLint cutoff_location, auto setup, std::span<const Mat4> palette = {},
@@ -332,7 +339,8 @@ struct Renderer3DState {
         if (skinned) shader.insert(shader.find('\n') + 1, "#define SKINNED\n");
         std::string fragment(fragment_shader);
         if (instanced) {
-            shader.insert(shader.find('\n') + 1, "#define INSTANCED\n");
+            shader.insert(shader.find('\n') + 1, "#define INSTANCED\n#define POSE_VECTORS " +
+                          std::to_string(batch_vectors(skinned)) + "\n");
             fragment.insert(fragment.find('\n') + 1, "#define INSTANCED\n");
         }
         lit.id = RenderAccess::compile_program(shader.c_str(), fragment.c_str());
@@ -432,6 +440,11 @@ Renderer3D::Renderer3D(Renderer& renderer) : state_(std::make_unique<detail::Ren
     auto device = detail::RenderAccess::device(renderer);
     detail::RenderAccess::make_current(device);
     state_->device = std::move(device);
+    // Reserve 16 vec4s for lighting and control uniforms. GLES 3 provides
+    // at least 256 vectors. Bound the shared scratch buffer to 32 KiB.
+    GLint vectors = 0;
+    glGetIntegerv(GL_MAX_VERTEX_UNIFORM_VECTORS, &vectors);
+    state_->pose_vectors = static_cast<std::size_t>(std::clamp(vectors, 256, 2048) - 16);
     std::string shader(fragment_shader);
     shader.insert(shader.find('\n') + 1, "#define UNLIT\n");
     state_->program = detail::RenderAccess::compile_program(vertex_shader, shader.c_str());
@@ -717,7 +730,7 @@ void Renderer3D::draw_instances(const Mesh3D& mesh, std::span<const UnlitInstanc
     }
     detail::RenderAccess::prepare_3d(state_->device, false, false, false, blend);
     constexpr std::size_t stride = 5;
-    std::array<float, instance_vectors*4> stream;
+    std::array<float, unlit_vectors*4> stream;
     std::size_t count = 0;
     const auto flush = [&] {
         if (!count) return;
@@ -736,7 +749,7 @@ void Renderer3D::draw_instances(const Mesh3D& mesh, std::span<const UnlitInstanc
         *out++ = tint.g * channel;
         *out++ = tint.b * channel;
         *out = blend == Blend::opaque ? -1.f : tint.a * channel;
-        if (++count == instance_vectors/stride) flush();
+        if (++count == unlit_vectors/stride) flush();
     }
     flush();
 }
@@ -836,7 +849,10 @@ void Renderer3D::draw_lit_instances(const Mesh3D& mesh, std::span<const LitInsta
     // Match the shader's vec4 layout. Pack only visible poses and keep the
     // stream bounded even for a large formation or a 48-joint skeleton.
     const std::size_t stride = 13 + 4*joints;
-    std::array<float, instance_vectors*4> stream;
+    const auto capacity = state_->batch_vectors(joints != 0) / stride;
+    if (!state_->pose_stream)
+        state_->pose_stream = std::make_unique_for_overwrite<float[]>(4*state_->pose_vectors);
+    auto* const stream = state_->pose_stream.get();
     std::size_t count = 0;
     bool mirrored = false;
     bool started = false;
@@ -852,7 +868,7 @@ void Renderer3D::draw_lit_instances(const Mesh3D& mesh, std::span<const LitInsta
             upload_light(lit, eye, light, direction, fog);
             started = true;
         }
-        glUniform4fv(lit.poses, static_cast<GLsizei>(stride * count), stream.data());
+        glUniform4fv(lit.poses, static_cast<GLsizei>(stride * count), stream);
         detail::draw_ranges(data, ranges, lit.textured, lit.cutoff,
                             [](const auto&) { return true; }, static_cast<GLsizei>(count));
         count = 0;
@@ -864,9 +880,9 @@ void Renderer3D::draw_lit_instances(const Mesh3D& mesh, std::span<const LitInsta
         const Frustum frustum(mvp);
         const auto palette = palettes.subspan(i*joints, joints);
         if (std::ranges::none_of(ranges, [&](const auto& r) { return frustum.visible(r.bounds, palette); })) continue;
-        if ((count+1)*stride > instance_vectors || (cull_back_faces && mirrored != normal.mirrored)) flush();
+        if (count == capacity || (cull_back_faces && mirrored != normal.mirrored)) flush();
         mirrored = normal.mirrored;
-        auto* out = stream.data() + 4*stride*count++;
+        auto* out = stream + 4*stride*count++;
         out = std::copy_n(mvp.values.data(), 16, out);
         out = std::copy_n(model.values.data(), 16, out);
         for (unsigned column = 0; column < 3; ++column) {

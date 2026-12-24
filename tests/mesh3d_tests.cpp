@@ -282,6 +282,27 @@ void lit_instances() {
     expect(renderer.stats().draw_calls>1 && renderer.stats().draw_calls<100 &&
            renderer.stats().triangles==100, "bounded instance stream retains every copy");
     renderer.end();
+
+    // Even the largest stream splits thirteen 48-joint poses. Read the
+    // final joint of the last copy to catch offsets across the split.
+    data.skin.assign(3, SkinVertex{{max_skin_joints-1}, {1}});
+    const auto last_joint = scene.create_mesh(data);
+    std::array<LitInstance,13> actors{};
+    std::vector<Mat4> bones(actors.size()*max_skin_joints);
+    for (std::size_t i=0; i<actors.size(); ++i) {
+        actors[i] = {small, red};
+        bones[(i+1)*max_skin_joints-1] = translation({-1.25f,0,0});
+    }
+    actors.back().tint = blue;
+    bones.back() = translation({1.25f,0,0});
+    renderer.begin();
+    scene.draw_lit_instances(last_joint,actors,{},eye,light,false,{},bones);
+    renderer.read_pixels(image);
+    color_is(pixel(image,16,32),red,"first large palette");
+    color_is(pixel(image,48,32),blue,"last large palette after flush");
+    expect(renderer.stats().draw_calls>1 && renderer.stats().triangles==actors.size(),
+           "all large palettes fit across batches");
+    renderer.end();
 }
 
 void depth_and_pipeline() {
