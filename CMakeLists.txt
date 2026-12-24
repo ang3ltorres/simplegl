@@ -130,6 +130,21 @@ if(SIMPLEGL_BUILD_NETWORK)
     simplegl_configure(simplegl_network)
 endif()
 
+# Prefer the local demo font. A source-only checkout can run all text
+# examples and tests with a proportional TrueType font from the system.
+if(simplegl_need_text AND (SIMPLEGL_BUILD_EXAMPLES OR SIMPLEGL_BUILD_TESTS))
+    find_file(SIMPLEGL_PONG_FONT
+        NAMES COMIC.TTF DejaVuSans.ttf LiberationSans-Regular.ttf
+        PATHS "${CMAKE_CURRENT_SOURCE_DIR}/tests/assets"
+              /usr/share/fonts/truetype/dejavu /usr/share/fonts/TTF
+              /usr/share/fonts/truetype/liberation /usr/share/fonts/truetype/liberation2
+        NO_DEFAULT_PATH
+        DOC "TrueType font used by example overlays and text tests")
+    if(NOT EXISTS "${SIMPLEGL_PONG_FONT}")
+        message(FATAL_ERROR "Choose a proportional TrueType font with -DSIMPLEGL_PONG_FONT=/path/to/font.ttf")
+    endif()
+endif()
+
 if(SIMPLEGL_BUILD_EXAMPLES)
     add_executable(simplegl_demo examples/demo.cpp)
     target_link_libraries(simplegl_demo PRIVATE simplegl::simplegl)
@@ -140,13 +155,6 @@ if(SIMPLEGL_BUILD_EXAMPLES)
     add_executable(simplegl_benchmark examples/benchmark.cpp)
     target_link_libraries(simplegl_benchmark PRIVATE simplegl::simplegl)
     simplegl_configure(simplegl_benchmark)
-    if(simplegl_need_text)
-        set(SIMPLEGL_PONG_FONT "${CMAKE_CURRENT_SOURCE_DIR}/tests/assets/COMIC.TTF"
-            CACHE FILEPATH "TrueType font copied alongside Pong and the 3D demo")
-        if(NOT EXISTS "${SIMPLEGL_PONG_FONT}")
-            message(FATAL_ERROR "Example font is missing: ${SIMPLEGL_PONG_FONT}")
-        endif()
-    endif()
     if(SIMPLEGL_BUILD_TEXT)
         add_executable(simplegl_pong examples/pong.cpp)
         target_link_libraries(simplegl_pong PRIVATE simplegl::text)
@@ -220,11 +228,11 @@ if(SIMPLEGL_BUILD_TESTS)
     if(SIMPLEGL_BUILD_TEXT)
         target_link_libraries(simplegl_tests PRIVATE simplegl::text)
         target_compile_definitions(simplegl_tests PRIVATE SIMPLEGL_TEST_TEXT
-            SIMPLEGL_TEST_FONT="${CMAKE_CURRENT_SOURCE_DIR}/tests/assets/COMIC.TTF")
+            SIMPLEGL_TEST_FONT="${SIMPLEGL_PONG_FONT}")
         add_executable(simplegl_font_tests tests/font_tests.cpp)
         target_link_libraries(simplegl_font_tests PRIVATE simplegl::text)
         target_compile_definitions(simplegl_font_tests PRIVATE
-            SIMPLEGL_TEST_FONT="${CMAKE_CURRENT_SOURCE_DIR}/tests/assets/COMIC.TTF"
+            SIMPLEGL_TEST_FONT="${SIMPLEGL_PONG_FONT}"
             SIMPLEGL_INVALID_FONT="${CMAKE_CURRENT_SOURCE_DIR}/tests/assets/invalid.ogg")
         simplegl_configure(simplegl_font_tests)
         add_test(NAME simplegl.font COMMAND simplegl_font_tests)

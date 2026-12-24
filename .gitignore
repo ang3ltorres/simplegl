@@ -2,3 +2,5 @@
 /install/
 *.ppm
 compile_commands.json
+/tests/assets/COMIC.TTF
+/tests/assets/sarge.glb

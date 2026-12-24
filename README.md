@@ -38,11 +38,11 @@ third-party source dependencies and compiles them as part of the normal build.
 ## Build and run
 
 Requirements: GCC with C++20 support (GCC 12 or newer recommended), CMake 3.24+,
-Ninja, pkg-config, and your OS's window-system/EGL/GLES development files.
+GNU Make, pkg-config, and your OS's window-system/EGL/GLES development files.
 On distributions providing these packages:
 
 ```sh
-sudo apt install g++ cmake ninja-build pkg-config libegl-dev libgles-dev libx11-dev libxext-dev
+sudo apt install g++ cmake make fonts-dejavu-core pkg-config libegl-dev libgles-dev libx11-dev libxext-dev
 ```
 
 SDL3, miniaudio, and FreeType do not require manual downloads or installation. An installed
@@ -51,7 +51,7 @@ For native Wayland builds, also provide the distribution's Wayland development
 packages, including its scanner/protocols and xkbcommon.
 
 ```sh
-cmake -S . -B build/release -G Ninja \
+cmake -S . -B build/release -G "Unix Makefiles" \
     -DCMAKE_C_COMPILER=gcc \
     -DCMAKE_CXX_COMPILER=g++ \
     -DCMAKE_BUILD_TYPE=Release \
@@ -124,11 +124,12 @@ effects using `simplegl::audio`. No files are loaded during collisions. Use
 `--mute` to disable sound; hidden/finite smoke runs are automatically silent.
 The game continues without audio if no playback device is available.
 
-The game uses a 120 Hz fixed physics timestep, a speed-limited AI, and the supplied
-**Comic Sans MS** font from `tests/assets/COMIC.TTF`. CMake copies this file into
-`assets/COMIC.TTF` beside the executable. The game resolves it from the executable
-directory, so it works from other working directories. `--font FILE.ttf` selects
-another TrueType font; `SIMPLEGL_PONG_FONT` changes the file copied by CMake.
+Pong uses a 120 Hz fixed physics timestep and a speed-limited AI. CMake looks
+for a local `tests/assets/COMIC.TTF` first, then a system DejaVu Sans or
+Liberation Sans. You can pass `-DSIMPLEGL_PONG_FONT=/path/to/font.ttf`
+at configure time. Use a proportional face with printable ASCII and é.
+Pong and the 3D demo load the chosen file from `assets/COMIC.TTF` beside
+their executables. Pong also accepts `--font FILE.ttf` at runtime.
 
 Pong pre-bakes only its required characters at four sizes, groups text by atlas,
 and uses five draw calls per normal frame: one opaque geometry batch and four
@@ -153,7 +154,7 @@ Phong lighting gives the colored meshes glossy highlights. Gouraud shading
 interpolates the lighting across each triangle for a retro plastic look.
 One cube buffer is reused for the boxes and pillars. Pass `--unlit` to display
 the original flat colors.
-The Comic Sans overlay shows the controls over the depth-tested scene. Building
+The text overlay shows the controls over the depth-tested scene. Building
 the 3D demo requires FreeType even with `SIMPLEGL_BUILD_TEXT=OFF`.
 
 **Arrow keys** orbit the camera, **mouse wheel** zooms, **Space** pauses object
@@ -162,14 +163,13 @@ a deterministic smoke test/capture:
 
 ```sh
 ./build/release/simplegl_scene3d --gltf /path/to/model.glb
-./build/release/simplegl_scene3d --gltf tests/assets/sarge.glb
 ./build/release/simplegl_scene3d --hidden --frames 120
 ./build/release/simplegl_scene3d --hidden --screenshot build/scene3d.bmp
 ```
 
 The custom model is centered, scaled to fit, and placed on the floor. Keep any external glTF geometry buffers at the paths referenced by the file.
-With examples and tests enabled, `simplegl.sarge` runs the viewer for 30 frames
-with the supplied model.
+If a local `tests/assets/sarge.glb` exists at configure time, the optional
+`simplegl.sarge` test runs the viewer with it for 30 frames.
 CMake copies bundled scene assets next to the executable, so its working directory
 does not matter. Set `SIMPLEGL_BUILD_3D=OFF` to omit the renderer, parser, and scene.
 
@@ -806,7 +806,7 @@ xvfb-run -a env SDL_VIDEO_DRIVER=x11 LIBGL_ALWAYS_SOFTWARE=1 LP_NUM_THREADS=2 \
 GCC AddressSanitizer and UndefinedBehaviorSanitizer:
 
 ```sh
-cmake -S . -B build/debug -G Ninja -DCMAKE_CXX_COMPILER=g++ \
+cmake -S . -B build/debug -G "Unix Makefiles" -DCMAKE_CXX_COMPILER=g++ \
     -DCMAKE_BUILD_TYPE=Debug -DSIMPLEGL_SANITIZERS=ON
 cmake --build build/debug --parallel
 env SDL_VIDEO_DRIVER=x11 ASAN_OPTIONS=detect_leaks=1 \
@@ -863,7 +863,7 @@ Miniaudio offers public-domain/MIT-0 licensing and its bundled stb_vorbis provid
 its own public-domain/MIT terms. Audio installations include both upstream notices.
 The text module includes FreeType's license notices on install. Portions of this
 software are copyright © 1996–2026 The FreeType Project (www.freetype.org).
-All rights reserved. The supplied Comic Sans font is an application/test asset;
-it is not included in the library installation or covered by simplegl's MIT license.
+All rights reserved. Locally supplied fonts and viewer models remain subject
+to their own licenses and stay outside the source distribution and library installation.
 The 3D module installs the fastgltf, simdjson, and simdutf licenses. The
 example GLB meshes are original simplegl assets under the project's MIT license.

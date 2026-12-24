@@ -1,13 +1,15 @@
 # Test assets
 
-`COMIC.TTF` is the user-supplied Comic Sans MS font used by Pong and the text
-integration tests. CMake copies it beside the Pong executable. The font is not
-part of simplegl's MIT-licensed code or the library installation.
+If you have a licensed copy of Comic Sans MS, place it here as `COMIC.TTF`
+before configuring. The examples and text tests can also use the system
+DejaVu Sans or Liberation Sans. Override the choice with
+`-DSIMPLEGL_PONG_FONT=/path/to/font.ttf`. The library itself needs no font file.
 
 `gltf/` contains original fixtures for an external geometry buffer, node transforms,
 normalized vertex colors and malformed input. The 3D tests also use the original
-GLB meshes in `examples/assets/scene3d`. The supplied `sarge.glb` is a viewer
-test asset and is outside the library installation.
+GLB meshes in `examples/assets/scene3d`. If you have the private viewer
+fixture, place it here as `sarge.glb` to enable the optional viewer test.
+Keep the private font and viewer fixture out of Git.
 
 ## Audio fixtures
 
