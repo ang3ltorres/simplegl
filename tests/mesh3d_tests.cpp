@@ -202,6 +202,12 @@ void lit_instances() {
     const auto rigid = scene.create_mesh(data);
     data.skin.assign(3, SkinVertex{{0,1}, {.5f,.5f}});
     const auto skinned = scene.create_mesh(data);
+    data.skin.assign(3, SkinVertex{{1}, {1}});
+    const auto single = scene.create_mesh(data);
+    data.skin.assign(3, SkinVertex{{0,1,2,3}, {.25f,.25f,.25f,.25f}});
+    const auto four = scene.create_mesh(data);
+    expect(single.gpu_bytes()==rigid.gpu_bytes(), "rigid joints reuse the normal stride");
+    expect(skinned.gpu_bytes()<four.gpu_bytes(), "two influences use a compact layout");
     const PhongLighting light{.ambient = 1, .diffuse = 0, .specular = 0};
     const Mat4 small = scaling({.4f,.4f,1});
     const Vec3 eye{0,0,1};
@@ -242,6 +248,23 @@ void lit_instances() {
     color_is(pixel(image,16,32),red,"first skinned pose");
     color_is(pixel(image,48,32),blue,"pose following a culled instance");
     expect(renderer.stats().draw_calls==1 && renderer.stats().triangles==2, "independent palettes");
+    renderer.end();
+
+    renderer.begin();
+    poses[1] = translation({-1.25f,0,0});
+    poses[5] = translation({1.25f,0,0});
+    scene.draw_lit_instances(single,copies,{},eye,light,false,{},poses);
+    renderer.read_pixels(image);
+    color_is(pixel(image,16,32),red,"rigid joint index from packed normal");
+    color_is(pixel(image,48,32),blue,"rigid joint index in second pose");
+    renderer.end();
+
+    renderer.begin();
+    std::array<Mat4,4> weights{};
+    weights[3] = translation({5,0,0});
+    scene.draw_lit(four,small,{},eye,light,yellow,false,{},weights);
+    renderer.read_pixels(image);
+    color_is(pixel(image,48,32),yellow,"fourth weight contributes to the full layout");
     renderer.end();
 
     renderer.begin();

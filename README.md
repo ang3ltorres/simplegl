@@ -417,6 +417,11 @@ one instanced draw per material run. The first draw compiles the relevant
 GLES variant. Keep order-sensitive coplanar surfaces, fades and transparent
 effects in their own passes.
 
+Skin storage follows the weights in the mesh. Rigid joints use the spare
+byte in each packed normal. Two-weight meshes use 12 bytes per vertex for
+joint data and larger blends use 20. The GPU keeps full float weights in
+both blended layouts.
+
 The last `draw_lit` argument is a normalized UV offset, useful for scrolling
 tracks or belts without a vertex upload. The unlit `draw` overload accepts
 `Blend::alpha` or `Blend::additive` after the culling flag. Render opaque

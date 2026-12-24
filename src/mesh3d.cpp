@@ -43,6 +43,7 @@ layout(location = 2) in vec3 normal;
 #ifdef SKINNED
 layout(location = 4) in uvec4 joints;
 layout(location = 5) in vec4 weights;
+uniform int influences;
 #ifndef INSTANCED
 uniform mat4 bones[48];
 #endif
@@ -90,8 +91,11 @@ void main() {
 #else
 #define BONE(i) bones[i]
 #endif
-    mat4 skin = weights.x * BONE(joints.x) + weights.y * BONE(joints.y)
-              + weights.z * BONE(joints.z) + weights.w * BONE(joints.w);
+    mat4 skin = BONE(joints.x);
+    if (influences > 1)
+        skin = weights.x * skin + weights.y * BONE(joints.y);
+    if (influences > 2)
+        skin = skin + weights.z * BONE(joints.z) + weights.w * BONE(joints.w);
     p = skin * p;
     n = mat3(skin) * n;
 #endif
@@ -279,7 +283,7 @@ struct Renderer3DState {
     struct LitProgram {
         GLuint id{};
         GLint texture_offset{}, dissolve{}, mvp{}, model{}, normal{}, tint{}, eye{}, direction{}, color{}, phong{}, textured{}, cutoff{};
-        GLint fog_range{}, fog_color{}, bones{}, poses{}, stride{};
+        GLint fog_range{}, fog_color{}, bones{}, poses{}, stride{}, influences{};
     };
     std::shared_ptr<Device> device;
     GLuint program{};
@@ -303,6 +307,7 @@ struct Renderer3DState {
             fragment.insert(fragment.find('\n') + 1, "#define INSTANCED\n");
         }
         lit.id = RenderAccess::compile_program(shader.c_str(), fragment.c_str());
+        if (skinned) lit.influences = glGetUniformLocation(lit.id, "influences");
         if (instanced) {
             lit.poses = glGetUniformLocation(lit.id, "poses[0]");
             lit.stride = glGetUniformLocation(lit.id, "stride");
@@ -356,6 +361,7 @@ struct Mesh3DState {
     GLuint indices{};
     GLuint normals{};
     GLuint skin{};
+    GLint influences{};
     std::size_t required_joints{};
     GLuint uv{};
     TintMask tint_mask{};
@@ -498,6 +504,7 @@ Mesh3D Renderer3D::create_mesh(const MeshData& data, const Mesh3D* texture_sourc
     if (!data.skin.empty()) {
         if (!packed_normals || data.skin.size() != data.vertices.size())
             throw std::invalid_argument("skinning requires weights and normals for every vertex");
+        mesh->influences = 1;
         for (const auto& vertex : data.skin) {
             float sum = 0;
             for (float weight : vertex.weights) {
@@ -505,21 +512,43 @@ Mesh3D Renderer3D::create_mesh(const MeshData& data, const Mesh3D* texture_sourc
                 sum += weight;
             }
             if (std::abs(sum - 1.0f) > 1e-4f) throw std::invalid_argument("skin weights must sum to one");
+            const auto& w = vertex.weights;
+            if (w[2] || w[3]) mesh->influences = 4;
+            else if (w[0] != 1 || w[1]) mesh->influences = std::max(mesh->influences, 2);
             for (const auto joint : vertex.joints) {
                 if (joint >= max_skin_joints) throw std::invalid_argument("joint exceeds shader limit");
                 mesh->required_joints = std::max(mesh->required_joints, std::size_t(joint) + 1);
             }
         }
-        const auto bytes = data.skin.size() * sizeof(SkinVertex);
-        mesh->bytes += bytes;
-        glGenBuffers(1, &mesh->skin);
-        glBindBuffer(GL_ARRAY_BUFFER, mesh->skin);
-        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(bytes), data.skin.data(), GL_STATIC_DRAW);
-        glEnableVertexAttribArray(4);
-        glVertexAttribIPointer(4, 4, GL_UNSIGNED_BYTE, sizeof(SkinVertex), nullptr);
-        glEnableVertexAttribArray(5);
-        glVertexAttribPointer(5, 4, GL_FLOAT, GL_FALSE, sizeof(SkinVertex),
-                              reinterpret_cast<void*>(offsetof(SkinVertex, weights)));
+        if (mesh->influences == 1) {
+            // A rigid part needs only its joint ID. Reuse the unused normal byte.
+            static_assert(max_skin_joints <= 128);
+            for (std::size_t i = 0; i < data.skin.size(); ++i)
+                packed_normals[i][3] = static_cast<std::int8_t>(data.skin[i].joints[0]);
+        } else {
+            // Keep authored float precision even for the two-joint layout.
+            const auto upload = [&](const auto* vertices) {
+                using Vertex = std::remove_cvref_t<decltype(*vertices)>;
+                const auto bytes = data.skin.size() * sizeof(Vertex);
+                mesh->bytes += bytes;
+                glGenBuffers(1, &mesh->skin);
+                glBindBuffer(GL_ARRAY_BUFFER, mesh->skin);
+                glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(bytes), vertices, GL_STATIC_DRAW);
+                glEnableVertexAttribArray(4);
+                glVertexAttribIPointer(4, mesh->influences, GL_UNSIGNED_BYTE, sizeof(Vertex), nullptr);
+                glEnableVertexAttribArray(5);
+                glVertexAttribPointer(5, mesh->influences, GL_FLOAT, GL_FALSE, sizeof(Vertex),
+                                      reinterpret_cast<void*>(offsetof(Vertex, weights)));
+            };
+            if (mesh->influences == 2) {
+                struct Pair { std::array<std::uint8_t, 4> joints; std::array<float, 2> weights; };
+                auto pairs = std::make_unique_for_overwrite<Pair[]>(data.skin.size());
+                std::ranges::transform(data.skin, pairs.get(), [](const SkinVertex& v) {
+                    return Pair{v.joints, {v.weights[0], v.weights[1]}};
+                });
+                upload(pairs.get());
+            } else upload(data.skin.data());
+        }
     }
     if (packed_normals) {
         const auto bytes = data.normals.size() * sizeof(PackedNormal);
@@ -529,6 +558,10 @@ Mesh3D Renderer3D::create_mesh(const MeshData& data, const Mesh3D* texture_sourc
         glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(bytes), packed_normals.get(), GL_STATIC_DRAW);
         glEnableVertexAttribArray(2);
         glVertexAttribPointer(2, 3, GL_BYTE, GL_TRUE, sizeof(PackedNormal), nullptr);
+        if (mesh->influences == 1) {
+            glEnableVertexAttribArray(4);
+            glVertexAttribIPointer(4, 1, GL_UNSIGNED_BYTE, sizeof(PackedNormal), reinterpret_cast<void*>(3));
+        }
     }
     if (!data.texture_coordinates.empty()) {
         const auto bytes = data.texture_coordinates.size() * sizeof(Vec2);
@@ -689,14 +722,16 @@ void Renderer3D::draw_lit(const Mesh3D& mesh, const Mat4& model, const Mat4& vie
     const auto direction = checked_light(eye, light, fog, dissolve);
     const Mat4 mvp = view_projection * model;
     if (palette.size() < mesh.state_->required_joints || palette.size() > max_skin_joints ||
-        (mesh.state_->skin == 0) != palette.empty()) throw std::invalid_argument("palette does not match mesh");
+        (mesh.state_->influences == 0) != palette.empty()) throw std::invalid_argument("palette does not match mesh");
     const auto& lit = palette.empty() ? state_->regular : state_->animated;
     state_->submit(mesh.state_.get(), mvp, cull_back_faces, normal.mirrored, lit.textured, lit.cutoff, [&] {
         glUseProgram(lit.id);
         glUniform1f(lit.dissolve, dissolve);
         glUniform2f(lit.texture_offset, texture_offset.x, texture_offset.y);
-        if (!palette.empty())
+        if (!palette.empty()) {
+            glUniform1i(lit.influences, mesh.state_->influences);
             glUniformMatrix4fv(lit.bones, static_cast<GLsizei>(palette.size()), GL_FALSE, palette[0].values.data());
+        }
         glUniformMatrix4fv(lit.mvp, 1, GL_FALSE, mvp.values.data());
         glUniformMatrix4fv(lit.model, 1, GL_FALSE, model.values.data());
         glUniformMatrix3fv(lit.normal, 1, GL_FALSE, normal.matrix.data());
@@ -723,7 +758,7 @@ void Renderer3D::draw_lit_instances(const Mesh3D& mesh, std::span<const LitInsta
     if (instances.empty() || palettes.size() % instances.size())
         throw std::invalid_argument("one equal-sized palette required per instance");
     const auto joints = palettes.size() / instances.size();
-    if (joints < data->required_joints || joints > max_skin_joints || (data->skin == 0) != palettes.empty())
+    if (joints < data->required_joints || joints > max_skin_joints || (data->influences == 0) != palettes.empty())
         throw std::invalid_argument("palette does not match mesh");
     const auto direction = checked_light(eye, light, fog, 0);
     const auto ranges = data->ranges.empty() ? std::span(&data->single, 1) : std::span(data->ranges);
@@ -745,6 +780,7 @@ void Renderer3D::draw_lit_instances(const Mesh3D& mesh, std::span<const LitInsta
             state_->init_lit(joints != 0, true);
             glUseProgram(lit.id);
             glUniform1i(lit.stride, static_cast<GLint>(stride));
+            if (joints) glUniform1i(lit.influences, data->influences);
             upload_light(lit, eye, light, direction, fog);
             started = true;
         }
