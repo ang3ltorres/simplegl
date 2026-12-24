@@ -708,11 +708,20 @@ AnimatedMesh load_animated_gltf(Renderer3D& renderer, const char* path, MeshData
     return result;
 }
 
-void AnimationClip::sample(float seconds, std::span<Mat4> palette) const {
+static void sample_clip(const AnimationClip& clip, float seconds, std::span<Mat4> palette, bool loop) {
+    const auto& [name, duration, joint_count, frames] = clip;
     if (!joint_count || palette.size() != joint_count || frames.size() / joint_count < 2 ||
-        !(duration > 0) || !std::isfinite(seconds)) throw std::invalid_argument("invalid animation sample");
+        frames.size() % joint_count || !(duration > 0) || !std::isfinite(duration) || !std::isfinite(seconds))
+        throw std::invalid_argument("invalid animation sample");
+    if (loop) seconds = std::fmod(std::abs(seconds), duration);
+    if (seconds <= 0 || seconds >= duration) {
+        // Copy an exact endpoint, including when the last key differs from the first.
+        const auto start = seconds <= 0 ? 0 : frames.size() - joint_count;
+        std::copy_n(frames.data() + start, joint_count, palette.data());
+        return;
+    }
     const auto last = frames.size() / joint_count - 1;
-    const float key = std::fmod(std::abs(seconds), duration) / duration * static_cast<float>(last);
+    const float key = seconds / duration * static_cast<float>(last);
     const auto index = std::min(static_cast<std::size_t>(key), last - 1);
     const float t = key - static_cast<float>(index);
     const auto* a = frames.data() + index * joint_count;
@@ -723,6 +732,14 @@ void AnimationClip::sample(float seconds, std::span<Mat4> palette) const {
             palette[i].values[j] = start + t * (b[i].values[j] - start);
         }
     }
+}
+
+void AnimationClip::sample(float seconds, std::span<Mat4> palette) const {
+    sample_clip(*this, seconds, palette, true);
+}
+
+void AnimationClip::sample_clamped(float seconds, std::span<Mat4> palette) const {
+    sample_clip(*this, seconds, palette, false);
 }
 
 MeshData load_gltf(const char* path, const GltfOptions& options) {

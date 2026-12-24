@@ -180,6 +180,18 @@ void animated_triangle() {
     const auto mesh = scene.create_mesh(data);
     AnimationClip clip{"slide", 1, 2, {{}, {}, {}, translation({8, 0, 0})}};
     std::array<Mat4, 2> pose;
+    clip.sample_clamped(-0.1f, pose);
+    expect(pose[1].values == clip.frames[1].values, "negative time holds the first key");
+    clip.sample_clamped(0.25f, pose);
+    expect(near(pose[1].values[12], 2), "one-shot keys interpolate");
+    for (float time : {1.f, 1.5f, 20.f}) {
+        clip.sample_clamped(time, pose);
+        expect(pose[1].values == clip.frames.back().values, "one-shot holds the last key");
+    }
+    expect_throw<std::invalid_argument>([&] { clip.sample_clamped(1.f, {}); }, "endpoint requires a full palette");
+    expect_throw<std::invalid_argument>([&] { clip.sample_clamped(NAN, pose); }, "invalid one-shot time");
+    clip.sample(1.f, pose);
+    expect(pose[1].values == clip.frames[1].values, "loop wraps at duration");
     clip.sample(1.5f, pose);
     expect(near(pose[1].values[12], 4), "skin keys interpolate and loop");
     const PhongLighting light{.ambient = 1, .diffuse = 0, .specular = 0};

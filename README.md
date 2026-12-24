@@ -409,6 +409,11 @@ from that geometry, leave its `textures` array empty and keep the material
 indices and UVs. `scene.create_mesh(part, &character.mesh)` shares the
 uploaded texture set in the same context. Either mesh can be released first.
 
+Allocate a palette of `clip.joint_count` matrices once per independent pose.
+Use `clip.sample(seconds, palette)` to loop or `clip.sample_clamped(seconds, palette)`
+to play a motion once. The latter holds the first pose before time zero and the
+last pose from `clip.duration` onward. Both use the same precomputed frames.
+
 Use `draw_lit_instances` for many opaque copies of one mesh. Pass a span of
 `LitInstance` transforms, tints and UV offsets. For animated meshes append
 one equally sized joint palette per copy, in the same order. The renderer

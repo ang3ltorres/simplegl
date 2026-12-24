@@ -187,7 +187,9 @@ struct AnimationClip {
     float duration{};
     std::size_t joint_count{};
     std::vector<Mat4> frames; // Contiguous skin matrices, frame-major.
+    // Loop a repeating motion, or hold the first and last poses of a one-shot.
     void sample(float seconds, std::span<Mat4> palette) const;
+    void sample_clamped(float seconds, std::span<Mat4> palette) const;
 };
 
 struct AnimatedMesh {
