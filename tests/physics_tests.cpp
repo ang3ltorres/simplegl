@@ -134,6 +134,13 @@ int main() {
         PhysicsWorld room(floor);
         Character runner(room, {-2, 0, 0});
         auto temporary = std::make_unique<Character>(room, Vec3{0, 0, -3});
+        // Removing 'temporary' moves the blocker across a four-lane boundary.
+        std::array<std::unique_ptr<Character>,6> spectators;
+        for (unsigned i=0; i<spectators.size(); ++i) {
+            const Vec3 position{float(i)-3,0,3};
+            spectators[i] = std::make_unique<Character>(room,position);
+            spectators[i]->set_external_position(position);
+        }
         Character blocker(room, {3, 0, -4}, small);
         blocker.set_external_position({0, 0, 0}, large);
         temporary.reset();
