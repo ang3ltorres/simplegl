@@ -95,9 +95,17 @@ void math_and_loader() {
     const auto rig = load_animated_gltf(SIMPLEGL_GLTF_FIXTURES "/gltf/skinned_normals.gltf", true);
     expect(rig.mesh.skin.size() == 12 && rig.mesh.draw_ranges.size() == 2 && rig.joints.size() == 2 &&
            !rig.clips.empty() && rig.clips.front().joint_count == 2, "CPU animation import works before renderer creation");
+    expect(rig.inverse_bind.size() == 2 && rig.inverse_bind[0].values == translation({-2, 0, -4}).values &&
+           rig.inverse_bind[1].values == translation({-2, -1, -4}).values, "inverse bind follows joint order");
+    const auto& keys = rig.clips.front().frames;
+    expect(keys.size() == 4 && keys[0].values == Mat4{}.values && keys[1].values == Mat4{}.values &&
+           keys[2].values == Mat4{}.values && keys[3].values == translation({0, 1, 0}).values,
+           "each key cancels the parent and child bind offsets before lifting the panel");
     expect_throw<std::runtime_error>([] { (void)load_animated_gltf(SIMPLEGL_GLTF_FIXTURES "/gltf/strip.gltf"); },
                                      "static scene is not an animated rig");
     const auto part = load_animated_gltf(SIMPLEGL_GLTF_FIXTURES "/gltf/scale.gltf", false, "Rig");
+    expect(part.inverse_bind.size() == 1 && part.inverse_bind[0].values == Mat4{}.values,
+           "omitted inverse bind defaults to identity");
     expect(part.joints.size() == 1 && part.joints[0] == "Slide" && !part.mesh.skin.empty(),
            "select a complete animated subtree");
     expect_throw<std::runtime_error>([] {

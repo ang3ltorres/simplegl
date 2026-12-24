@@ -208,6 +208,8 @@ struct AnimatedMeshData {
     MeshData mesh;
     std::vector<std::string> joints;
     std::vector<AnimationClip> clips;
+    // Mesh space to each joint's local bind space, in palette order.
+    std::vector<Mat4> inverse_bind;
 };
 
 // One skin with synchronized, evenly spaced LINEAR translation, rotation and scale keys.

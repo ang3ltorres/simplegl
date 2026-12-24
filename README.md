@@ -411,6 +411,9 @@ Use `auto model = load_animated_gltf(path, true)` to read a skinned model
 without creating a renderer. For example, set `process_rgba` on each of
 `model.mesh.textures` before calling `scene.create_mesh(model.mesh)`.
 The joint names and precomputed clips stay in `model.joints` and `model.clips`.
+For attaching geometry across compatible rigs, `model.inverse_bind[i]` maps mesh
+coordinates into joint `i`'s local bind space. Missing inverse bind matrices
+default to identity. The loader reads this palette once for all clips.
 If the file also contains separate static parts, pass the name of the
 scene root that holds the entire skin and skeleton as the third argument.
 

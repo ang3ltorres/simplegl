@@ -102,8 +102,17 @@ Vec3 linear_column(const fg::math::nmat4x4& matrix, std::size_t i) {
     return {column[0], column[1], column[2]};
 }
 
-JointMatrices joint_matrices(const fg::Asset& asset, const fg::Skin& skin,
-                            const JointMatrices& world, const std::vector<bool>& visited) {
+Mat4 copy_matrix(const fg::math::nmat4x4& matrix) {
+    Mat4 result;
+    for (std::size_t i = 0; i < 16; ++i) {
+        result.values[i] = matrix.col(i / 4)[i % 4];
+        if (!std::isfinite(result.values[i])) fail("invalid joint matrix");
+    }
+    return result;
+}
+
+JointMatrices joint_matrices(const fg::Asset& asset, const fg::Skin& skin, const JointMatrices& world,
+                            const std::vector<bool>& visited, JointMatrices* inverse) {
     JointMatrices result;
     result.reserve(skin.joints.size());
     for (auto joint : skin.joints) {
@@ -115,8 +124,11 @@ JointMatrices joint_matrices(const fg::Asset& asset, const fg::Skin& skin,
         if (bind.type != fg::AccessorType::Mat4 || bind.componentType != fg::ComponentType::Float ||
             bind.normalized || bind.count < result.size()) fail("invalid inverse bind matrices");
         check_accessor(asset, bind);
+        if (inverse) inverse->resize(result.size());
         fg::iterateAccessorWithIndex<fg::math::fmat4x4>(asset, bind, [&](const auto& matrix, std::size_t index) {
-            if (index < result.size()) result[index] = result[index] * matrix;
+            if (index >= result.size()) return;
+            if (inverse) (*inverse)[index] = matrix;
+            result[index] = result[index] * matrix;
         });
     }
     if (result.empty()) fail("skin contains no joints");
@@ -533,9 +545,11 @@ void append_primitive(MeshData& mesh, const fg::Asset& asset, const Geometry& pa
 struct SceneNode { std::size_t index, parent; };
 
 void load_clips(const fg::Asset& asset, AnimatedMeshData& model, std::span<const SceneNode> order,
-                const std::vector<bool>& visited) {
+                const std::vector<bool>& visited, const JointMatrices& inverse) {
     const auto& skin = asset.skins.front();
     for (auto joint : skin.joints) model.joints.emplace_back(asset.nodes[joint].name);
+    model.inverse_bind.resize(skin.joints.size());
+    std::ranges::transform(inverse, model.inverse_bind.begin(), copy_matrix);
     JointMatrices world(asset.nodes.size());
     std::vector<fg::TRS> pose(asset.nodes.size());
     for (const auto& animation : asset.animations) {
@@ -596,12 +610,11 @@ void load_clips(const fg::Asset& asset, AnimatedMeshData& model, std::span<const
                     : fg::getLocalTransformMatrix(asset.nodes[index]);
                 world[index] = index == parent ? local : world[parent] * local;
             }
-            for (const auto& matrix : joint_matrices(asset, skin, world, visited)) {
-                auto& m = clip.frames.emplace_back();
-                for (std::size_t i = 0; i < 16; ++i) {
-                    m.values[i] = matrix.col(i / 4)[i % 4];
-                    if (!std::isfinite(m.values[i])) fail("invalid joint matrix");
-                }
+            // The bind pass validated every joint and decoded the accessor.
+            // Append straight to the clip without allocating a per-key palette.
+            for (std::size_t i = 0; i < skin.joints.size(); ++i) {
+                const auto& joint = world[skin.joints[i]];
+                clip.frames.push_back(copy_matrix(inverse.empty() ? joint : joint * inverse[i]));
             }
         }
         model.clips.push_back(std::move(clip));
@@ -665,6 +678,7 @@ MeshData flatten(const fg::Asset& asset, const GltfOptions& options, Mat4* root_
 
     // Traverse first so joint matrices are available even for later sibling nodes.
     std::vector<JointMatrices> palettes(asset.skins.size());
+    JointMatrices inverse;
     MeshData result;
     if (animated) result.skin.reserve(plan.vertex_count);
     result.vertices.reserve(plan.vertex_count);
@@ -681,7 +695,9 @@ MeshData flatten(const fg::Asset& asset, const GltfOptions& options, Mat4* root_
         if (node.skinIndex) {
             const auto& description = at(asset.skins, *node.skinIndex, "invalid skin index");
             auto& palette = palettes[*node.skinIndex];
-            if (palette.empty()) palette = joint_matrices(asset, description, transforms, visited);
+            if (palette.empty()) {
+                palette = joint_matrices(asset, description, transforms, visited, animated ? &inverse : nullptr);
+            }
             skin = &palette;
         }
         if (animated && !skin) fail("animated mesh has unskinned geometry");
@@ -691,7 +707,7 @@ MeshData flatten(const fg::Asset& asset, const GltfOptions& options, Mat4* root_
         append_primitive(result, asset, part, transforms[part.node], skin, options, texture_indices);
     }
     if (result.indices.empty()) fail("scene contains no triangle geometry");
-    if (animated) load_clips(asset, *animated, order, visited);
+    if (animated) load_clips(asset, *animated, order, visited, inverse);
     if (options.load_textures) batch_materials(result);
     return result;
 }
