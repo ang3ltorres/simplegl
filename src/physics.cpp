@@ -155,7 +155,11 @@ TrainingCourse::TrainingCourse(float floor_y) :
 {
 }
 
-struct Character::State {
+struct Character::State final : JPH::BodyFilter {
+    std::uint32_t groups{};
+    bool ShouldCollideLocked(const JPH::Body& body) const override {
+        return (groups & body.GetUserData()) == 0;
+    }
     std::shared_ptr<PhysicsWorld::Impl> world;
     JPH::Ref<JPH::CharacterVirtual> controller;
     CharacterCapsule capsule;
@@ -354,25 +358,26 @@ struct PhysicsWorld::Impl
     }
 
     JPH::BodyID add_body(const JPH::Shape* shape, Vec3 position, JPH::EMotionType motion,
-        JPH::ObjectLayer layer)
+        JPH::ObjectLayer layer, std::uint32_t pass_groups = 0)
     {
         JPH::BodyCreationSettings settings(shape, to_jolt(position), JPH::Quat::sIdentity(), motion, layer);
+        settings.mUserData = pass_groups;
         const auto id = system.GetBodyInterface().CreateAndAddBody(settings, JPH::EActivation::DontActivate);
         if (id.IsInvalid()) throw std::runtime_error("could not add a physics body");
         return id;
     }
 
-    void refresh_contacts(JPH::CharacterVirtual& character)
+    void refresh_contacts(Character::State& actor)
     {
-        character.RefreshContacts(system.GetDefaultBroadPhaseLayerFilter(moving_layer),
-            system.GetDefaultLayerFilter(moving_layer), {}, {}, scratch);
+        actor.controller->RefreshContacts(system.GetDefaultBroadPhaseLayerFilter(moving_layer),
+            system.GetDefaultLayerFilter(moving_layer), actor, {}, scratch);
     }
 
     void reset_character(Character::State& actor)
     {
         actor.controller->SetPosition(to_jolt(actor.spawn));
         actor.controller->SetLinearVelocity(JPH::Vec3::sZero());
-        refresh_contacts(*actor.controller);
+        refresh_contacts(actor);
         actor.current = actor.previous = actor.spawn;
         actor.velocity = {};
         actor.jump = actor.external = false;
@@ -396,7 +401,7 @@ struct PhysicsWorld::Impl
         character->SetLinearVelocity(to_jolt(actor.velocity) + inherited + gravity * tick_seconds);
         character->ExtendedUpdate(tick_seconds, gravity, movement,
             system.GetDefaultBroadPhaseLayerFilter(moving_layer), system.GetDefaultLayerFilter(moving_layer),
-            {}, {}, scratch);
+            actor, {}, scratch);
         actor.velocity = {};
         actor.jump = false;
         actor.current = from_jolt(character->GetPosition());
@@ -462,7 +467,7 @@ Character::Character(PhysicsWorld& world, Vec3 spawn, CharacterCapsule capsule) 
     settings.mEnhancedInternalEdgeRemoval = true;
     state_->controller = new JPH::CharacterVirtual(&settings, to_jolt(spawn), JPH::Quat::sIdentity(), 0, &scene.system);
     state_->controller->SetCharacterVsCharacterCollision(&scene.collisions);
-    scene.refresh_contacts(*state_->controller);
+    scene.refresh_contacts(*state_);
     scene.collisions.add(*state_);
 }
 
@@ -475,10 +480,17 @@ Character::~Character()
 void Character::move(Vec3 velocity, bool jump_requested)
 {
     if (!detail::finite(velocity)) throw std::invalid_argument("walk velocity must be finite");
-    if (state_->external) state_->world->refresh_contacts(*state_->controller);
+    if (state_->external) state_->world->refresh_contacts(*state_);
     state_->external = false;
     state_->velocity = velocity;
     state_->jump = jump_requested;
+}
+
+void Character::set_collision_groups(std::uint32_t groups)
+{
+    if (groups == state_->groups) return;
+    state_->groups = groups;
+    if (!state_->external) state_->world->refresh_contacts(*state_);
 }
 
 bool Character::State::resize(CharacterCapsule dimensions, float tolerance)
@@ -487,7 +499,7 @@ bool Character::State::resize(CharacterCapsule dimensions, float tolerance)
     auto& system = world->system;
     const auto* shape = world->capsule_shape(dimensions);
     if (!controller->SetShape(shape, tolerance, system.GetDefaultBroadPhaseLayerFilter(moving_layer),
-                              system.GetDefaultLayerFilter(moving_layer), {}, {}, world->scratch)) return false;
+                              system.GetDefaultLayerFilter(moving_layer), *this, {}, world->scratch)) return false;
     controller->SetSupportingVolume(JPH::Plane(JPH::Vec3::sAxisY(), -dimensions.radius));
     capsule = dimensions;
     world->collisions.refresh(*this);
@@ -621,7 +633,7 @@ std::optional<float> PhysicsWorld::cast_ray(Vec3 start, Vec3 displacement,
     return hit.mFraction;
 }
 
-std::size_t PhysicsWorld::add_kinematic_box(Vec3 center, Vec3 half_extent, bool ray_hits)
+std::size_t PhysicsWorld::add_kinematic_box(Vec3 center, Vec3 half_extent, bool ray_hits, std::uint32_t pass_groups)
 {
     if (!detail::finite(center) || !detail::finite(half_extent) ||
         half_extent.x <= 0 || half_extent.y <= 0 || half_extent.z <= 0) {
@@ -632,7 +644,7 @@ std::size_t PhysicsWorld::add_kinematic_box(Vec3 center, Vec3 half_extent, bool 
     ids.emplace_back();
     try {
         ids.back() = impl_->add_body(shape, center, JPH::EMotionType::Kinematic,
-                                     ray_hits ? moving_layer : no_ray_layer);
+                                     ray_hits ? moving_layer : no_ray_layer, pass_groups);
     } catch (...) {
         ids.pop_back();
         throw;

@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <span>
@@ -97,6 +98,8 @@ public:
 
     // Queue movement for the next world tick. Input is consumed once.
     void move(Vec3 velocity, bool jump_requested = false);
+    // A kinematic obstacle can let selected groups pass. No groups by default.
+    void set_collision_groups(std::uint32_t groups);
     // Keeps the feet fixed. Insufficient clearance leaves the old shape in place.
     [[nodiscard]] bool try_set_capsule(CharacterCapsule capsule);
     [[nodiscard]] CharacterCapsule capsule() const noexcept;
@@ -148,7 +151,9 @@ public:
         std::span<const std::size_t> excluded = {}) const;
     // Scripted obstacles block the character. Disable ray hits when the game
     // supplies a more precise intersection test for the same object.
-    [[nodiscard]] std::size_t add_kinematic_box(Vec3 center, Vec3 half_extent, bool ray_hits = true);
+    // A character passes through if any of its group bits are in pass_groups.
+    [[nodiscard]] std::size_t add_kinematic_box(Vec3 center, Vec3 half_extent, bool ray_hits = true,
+                                                 std::uint32_t pass_groups = 0);
     // Replace the local shape between ticks. All parts share the existing
     // handle, world pose, motion and ray filter. Supply at least one box.
     void set_kinematic_boxes(std::size_t index, std::span<const ColliderBox> parts);

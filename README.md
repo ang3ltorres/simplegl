@@ -264,6 +264,11 @@ to `world.set_kinematic_boxes(handle, parts)` between ticks. Each part uses
 a rigid local pose and positive half extents. The object keeps one stable
 handle for ray hits, exclusions, motion and removal as its shape changes.
 
+For selective passage, assign a bit mask with `character.set_collision_groups(mask)`.
+The optional fourth argument to `add_kinematic_box` lists the groups allowed
+through the obstacle. Any shared bit grants access. Both masks default to zero.
+The third argument still controls ray visibility independently.
+
 Use `find_package(simplegl CONFIG REQUIRED COMPONENTS physics)` to require
 physics in an installed package. CMake links the bundled Jolt archive through
 the core target. Static linking brings it into executables that use physics.

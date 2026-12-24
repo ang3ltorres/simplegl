@@ -11,6 +11,24 @@ int main() {
     // Terrain and rigid transforms must also link with the 3D renderer disabled.
     const MeshData floor = HeightField({-5,0,-5}, 2, 2, 10, {0,0,0,0}).mesh();
     PhysicsWorld world(floor);
+    // Movement groups are independent of ray visibility. A change in
+    // access while touching the barrier must take effect on the next step.
+    {
+        const auto barrier = world.add_kinematic_box({0,1,0}, {3,1,.2f}, false, 1u|4u);
+        Character allowed(world, {-1,0,-2}), blocked(world, {1,0,-2});
+        allowed.set_collision_groups(4);
+        blocked.set_collision_groups(2);
+        for (int i=0; i<60; ++i) {
+            allowed.move({0,0,4});
+            blocked.move({0,0,4});
+            world.step();
+        }
+        if (allowed.feet().z<1 || blocked.feet().z>-.4f || world.cast_ray({0,1,-1},{0,0,2})) return 1;
+        blocked.set_collision_groups(1);
+        for (int i=0; i<30; ++i) { blocked.move({0,0,4}); world.step(); }
+        if (blocked.feet().z<1) return 1;
+        world.remove_kinematic_box(barrier);
+    }
     // Both arms of a bent obstacle must retain the same ray handle. Replacing
     // the shape must also update the broad phase and leave the origin fixed.
     {
