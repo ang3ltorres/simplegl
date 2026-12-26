@@ -63,6 +63,10 @@ public:
     ~Debris();
     Debris(const Debris&) = delete;
     Debris& operator=(const Debris&) = delete;
+    // Last simulated center, independent of render interpolation.
+    [[nodiscard]] Vec3 center(std::size_t part) const;
+    // Add world-space motion (units/s, radians/s), waking sleeping pieces.
+    void add_velocity(std::size_t part, Vec3 linear, Vec3 angular = {});
     [[nodiscard]] Mat4 transform(std::size_t part, float interpolation = 1) const;
 private:
     struct State;

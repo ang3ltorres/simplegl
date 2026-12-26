@@ -214,6 +214,18 @@ int main() {
         if (!(height > 0.1f && height < 1)) throw std::runtime_error("debris did not land");
     }
 
+    {
+        Debris settled(world, std::array{root});
+        for (int tick = 0; tick < 240; ++tick) world.step();
+        const auto rest = settled.center(0);
+        settled.add_velocity(0, {2,6,0}, {0,0,3});
+        settled.add_velocity(0, {2,0,0});
+        for (int tick = 0; tick < 12; ++tick) world.step();
+        const auto delta = settled.center(0) - rest;
+        if (delta.x < .7f || delta.y < .65f || std::abs(settled.transform(0).values[1]) < .2f)
+            throw std::runtime_error("sleeping debris did not respond to added motion");
+    }
+
     // Cross the parallel solve threshold, retire the whole batch and step
     // the same world again. The serial and parallel paths must agree.
     PhysicsWorld busy(256, floor), serial(256, floor);

@@ -986,6 +986,19 @@ Mat4 PhysicsWorld::box_transform(std::size_t index, float interpolation) const
     return interpolated_box(impl_->boxes.at(index), interpolation);
 }
 
+Vec3 Debris::center(std::size_t index) const
+{
+    return from_jolt(state_->parts.at(index).current.center);
+}
+
+void Debris::add_velocity(std::size_t index, Vec3 linear, Vec3 angular)
+{
+    if (!detail::finite(linear) || !detail::finite(angular))
+        throw std::invalid_argument("nonfinite debris velocity");
+    const auto id = state_->parts.at(index).body;
+    state_->scene->system.GetBodyInterface().AddLinearAndAngularVelocity(id, to_jolt(linear), to_jolt(angular));
+}
+
 Mat4 Debris::transform(std::size_t index, float interpolation) const
 {
     return interpolated_box(state_->parts.at(index), interpolation);
