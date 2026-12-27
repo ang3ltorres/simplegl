@@ -107,6 +107,7 @@ public:
 
 private:
     friend class Renderer;
+    friend class Renderer3D;
     friend class RenderTexture;
     friend struct detail::Device;
     friend struct detail::RenderTextureState;

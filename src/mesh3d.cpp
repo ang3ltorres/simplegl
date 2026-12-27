@@ -140,6 +140,11 @@ flat in highp vec4 tint;
 #else
 uniform highp vec4 tint;
 #endif
+#ifdef PLANAR_OVERLAY
+uniform sampler2D overlay_image;
+uniform highp vec4 overlay_uv;
+uniform vec4 overlay_color;
+#endif
 uniform sampler2D base_image;
 uniform bool textured;
 uniform vec2 material_alpha; // Cutoff and whether this range uses straight alpha.
@@ -178,6 +183,10 @@ void main() {
         highp float fog = smoothstep(fog_range.x, fog_range.y, length(eye_offset));
         color = mix(color, fog_color, fog);
     }
+#endif
+#ifdef PLANAR_OVERLAY
+    highp vec2 projected = overlay_uv.xy - eye_offset.xz * overlay_uv.zw;
+    color = mix(color, overlay_color.rgb, overlay_color.a * texture(overlay_image, projected).a);
 #endif
     output_color = vec4(color, alpha);
 }
@@ -354,6 +363,7 @@ struct Renderer3DState {
     struct LitProgram {
         GLuint id{};
         GLint texture_offset{}, dissolve{}, mvp{}, model{}, normal{}, tint{}, eye{}, direction{}, color{}, phong{}, textured{}, cutoff{};
+        GLint overlay_image{}, overlay_uv{}, overlay_color{};
         GLint fog_range{}, fog_color{}, bones{}, poses{}, stride{}, influences{};
     };
     std::shared_ptr<Device> device;
@@ -362,7 +372,7 @@ struct Renderer3DState {
     GLint unlit_poses{}, unlit_textured{}, unlit_cutoff{};
     GLint mvp_uniform{};
     GLint tint_uniform{}, textured_uniform{}, cutoff_uniform{};
-    LitProgram regular, animated, copies, animated_copies;
+    LitProgram regular, animated, copies, animated_copies, projected, animated_projected;
     std::size_t pose_vectors{};
     std::unique_ptr<float[]> pose_stream;
 
@@ -386,8 +396,9 @@ struct Renderer3DState {
         unlit_cutoff = glGetUniformLocation(unlit_copies, "material_alpha");
     }
 
-    void init_lit(bool skinned, bool instanced = false) {
-        auto& lit = instanced ? (skinned ? animated_copies : copies) : (skinned ? animated : regular);
+    void init_lit(bool skinned, bool instanced = false, bool overlay = false) {
+        auto& lit = overlay ? (skinned ? animated_projected : projected) :
+                    instanced ? (skinned ? animated_copies : copies) : (skinned ? animated : regular);
         if (lit.id) return;
         static_assert(max_skin_joints == 48);
         std::string shader(lit_vertex_shader);
@@ -398,7 +409,13 @@ struct Renderer3DState {
                           std::to_string(batch_vectors(skinned)) + "\n");
             fragment.insert(fragment.find('\n') + 1, "#define INSTANCED\n");
         }
+        if (overlay) fragment.insert(fragment.find('\n') + 1, "#define PLANAR_OVERLAY\n");
         lit.id = RenderAccess::compile_program(shader.c_str(), fragment.c_str());
+        if (overlay) {
+            lit.overlay_image = glGetUniformLocation(lit.id, "overlay_image");
+            lit.overlay_uv = glGetUniformLocation(lit.id, "overlay_uv");
+            lit.overlay_color = glGetUniformLocation(lit.id, "overlay_color");
+        }
         if (skinned) lit.influences = glGetUniformLocation(lit.id, "influences");
         if (instanced) {
             lit.poses = glGetUniformLocation(lit.id, "poses[0]");
@@ -424,6 +441,8 @@ struct Renderer3DState {
         if (device && RenderAccess::make_current_noexcept(device)) {
             glDeleteProgram(program);
             glDeleteProgram(unlit_copies);
+            glDeleteProgram(projected.id);
+            glDeleteProgram(animated_projected.id);
             glDeleteProgram(regular.id);
             glDeleteProgram(animated.id);
             glDeleteProgram(copies.id);
@@ -854,16 +873,38 @@ static void upload_light(const detail::Renderer3DState::LitProgram& lit, Vec3 ey
 void Renderer3D::draw_lit(const Mesh3D& mesh, const Mat4& model, const Mat4& view_projection,
                           Vec3 eye, const PhongLighting& light, Color tint, bool cull_back_faces,
                           const std::optional<DistanceFog>& fog, std::span<const Mat4> palette, float dissolve,
-                          Vec2 texture_offset) {
+                          Vec2 texture_offset, const PlanarOverlay* overlay) {
     if (!mesh.state_ || !mesh.state_->normals) throw std::invalid_argument("lit drawing requires mesh normals");
     const auto normal = checked_normal(model, texture_offset);
     const auto direction = checked_light(eye, light, fog, dissolve);
     const Mat4 mvp = view_projection * model;
     if (palette.size() < mesh.state_->required_joints || palette.size() > max_skin_joints ||
         (mesh.state_->influences == 0) != palette.empty()) throw std::invalid_argument("palette does not match mesh");
-    const auto& lit = palette.empty() ? state_->regular : state_->animated;
+    const auto& lit = overlay ? (palette.empty() ? state_->projected : state_->animated_projected) :
+                                (palette.empty() ? state_->regular : state_->animated);
+    if (overlay) {
+        const auto& area = overlay->area;
+        if (!overlay->mask || overlay->mask.device_ != state_->device || overlay->mask.format() != TextureFormat::mask8 ||
+            !(area.width > 0 && area.height > 0) || !std::isfinite(area.width) || !std::isfinite(area.height) ||
+            !std::isfinite(area.x) || !std::isfinite(area.y))
+            throw std::invalid_argument("planar overlay requires a mask from this renderer and a finite positive area");
+        if (!lit.id) {
+            detail::RenderAccess::make_current(state_->device);
+            state_->init_lit(!palette.empty(), false, true);
+        }
+    }
     state_->submit(mesh.state_.get(), mvp, cull_back_faces, normal.mirrored, lit.textured, lit.cutoff, [&] {
         glUseProgram(lit.id);
+        if (overlay) {
+            const auto& r = overlay->area;
+            const auto c = overlay->color;
+            glActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, overlay->mask.id_);
+            glActiveTexture(GL_TEXTURE0);
+            glUniform1i(lit.overlay_image, 1);
+            glUniform4f(lit.overlay_uv, (eye.x-r.x)/r.width, (eye.z-r.y)/r.height, 1/r.width, 1/r.height);
+            glUniform4f(lit.overlay_color, c.r*channel, c.g*channel, c.b*channel, c.a*channel);
+        }
         glUniform1f(lit.dissolve, dissolve);
         glUniform2f(lit.texture_offset, texture_offset.x, texture_offset.y);
         if (!palette.empty()) {

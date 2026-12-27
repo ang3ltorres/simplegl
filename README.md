@@ -464,8 +464,15 @@ byte in each packed normal. Two-weight meshes use 12 bytes per vertex for
 joint data and larger blends use 20. The GPU keeps full float weights in
 both blended layouts.
 
-The last `draw_lit` argument is a normalized UV offset, useful for scrolling
-tracks or belts without a vertex upload. The unlit `draw` overload accepts
+The optional `texture_offset` in `draw_lit` scrolls normalized UVs without a
+vertex upload. The final optional `PlanarOverlay` projects a mask texture
+onto world XZ. Give it a `mask8` texture, a world rectangle and an RGBA
+color. Mask alpha times color alpha controls the blend after lighting and
+distance fog. The first row maps to the minimum Z, and the edge texels
+extend outside the rectangle. This works with cutouts and animated poses.
+Draws without an overlay retain their original shaders.
+
+The unlit `draw` overload accepts
 `Blend::alpha` or `Blend::additive` after the culling flag. Render opaque
 geometry first, then translucent faces back to front. These passes keep
 depth testing and leave the depth buffer unchanged. This allows a smoke

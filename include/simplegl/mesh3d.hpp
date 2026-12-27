@@ -98,6 +98,15 @@ struct PhongLighting {
     float shininess{16.0f};
 };
 
+// Project a mask8 texture onto world XZ. The first row is at area.y (Z).
+// Coverage mixes the overlay color into the lit surface without changing
+// depth or opacity. The texture must be alive for the duration of draw_lit.
+struct PlanarOverlay {
+    const Texture& mask;
+    Rect area;
+    Color color;
+};
+
 // Blend lit surfaces into a solid color by radial distance from the eye.
 struct DistanceFog {
     Color color{};
@@ -172,7 +181,8 @@ public:
     void draw_lit(const Mesh3D& mesh, const Mat4& model, const Mat4& view_projection,
                   Vec3 eye, const PhongLighting& light = {}, Color tint = {},
                   bool cull_back_faces = false, const std::optional<DistanceFog>& fog = std::nullopt,
-                  std::span<const Mat4> palette = {}, float dissolve = 0, Vec2 texture_offset = {});
+                  std::span<const Mat4> palette = {}, float dissolve = 0, Vec2 texture_offset = {},
+                  const PlanarOverlay* overlay = nullptr);
 
     // Opaque copies of one mesh. Skinned copies take one equally sized
     // palette per instance, concatenated in instance order. Keep coplanar

@@ -649,6 +649,28 @@ void textured_cutout() {
     color_is(pixel(image, 16, 16), red, "offset resets on next draw");
     renderer.end();
 
+    // Lay the checker on the ground, then project a second texture in
+    // world space. Changing the eye must not move the mask on the quad.
+    const std::array<std::uint8_t,4> coverage{0,255,128,255};
+    auto mask = renderer.create_mask_texture({2,2},coverage,Filter::nearest);
+    const PlanarOverlay overlay{mask,{3,6,2,2},{255,255,255}};
+    const auto model = translation({4,0,7}) * rotation_x(-1.5707963f);
+    const auto vp = rotation_x(1.5707963f) * translation({-4,0,-7});
+    for (auto eye : {Vec3{4,2,4}, Vec3{103,8,-32}}) {
+        renderer.begin();
+        scene.draw_lit(belt, model, vp, eye, flat, {}, false, {}, {}, 0, {}, &overlay);
+        renderer.read_pixels(image);
+        color_is(pixel(image,16,16), red, "clear overlay keeps the base sampler");
+        color_is(pixel(image,48,16), {255,255,255}, "full world mask");
+        color_is(pixel(image,16,48), {128,128,255}, "partial world mask");
+        color_is(pixel(image,48,48), {0,0,0}, "overlay preserves cutouts");
+        renderer.end();
+    }
+    const PlanarOverlay invalid{mask,{},red};
+    expect_throw<std::invalid_argument>([&] {
+        scene.draw_lit(belt, model, vp, {}, flat, {}, false, {}, {}, 0, {}, &invalid);
+    }, "invalid overlay area");
+
     // Two masks can share one texture. Only the selected alpha channel
     // becomes a weight, so the other channel can still reject cutouts.
     auto paint = quad;
