@@ -131,7 +131,7 @@ effects using `simplegl::audio`. No files are loaded during collisions. Use
 The game continues without audio if no playback device is available.
 
 Pong uses a 120 Hz fixed physics timestep and a speed-limited AI. CMake looks
-for a local `tests/assets/COMIC.TTF` first, then a system DejaVu Sans or
+for the bundled `tests/assets/COMIC.TTF` first, then a system DejaVu Sans or
 Liberation Sans. You can pass `-DSIMPLEGL_PONG_FONT=/path/to/font.ttf`
 at configure time. Use a proportional face with printable ASCII and é.
 Pong and the 3D demo load the chosen file from `assets/COMIC.TTF` beside
@@ -174,8 +174,8 @@ a deterministic smoke test/capture:
 ```
 
 The custom model is centered, scaled to fit, and placed on the floor. Keep any external glTF geometry buffers at the paths referenced by the file.
-If a local `tests/assets/sarge.glb` exists at configure time, the optional
-`simplegl.sarge` test runs the viewer with it for 30 frames.
+The optional `simplegl.sarge` test runs the viewer for 30 frames using the
+bundled [glTF fixture](tests/assets/README.md).
 CMake copies bundled scene assets next to the executable, so its working directory
 does not matter. Set `SIMPLEGL_BUILD_3D=OFF` to omit the renderer, parser, and scene.
 
@@ -892,7 +892,7 @@ Miniaudio offers public-domain/MIT-0 licensing and its bundled stb_vorbis provid
 its own public-domain/MIT terms. Audio installations include both upstream notices.
 The text module includes FreeType's license notices on install. Portions of this
 software are copyright © 1996–2026 The FreeType Project (www.freetype.org).
-All rights reserved. Locally supplied fonts and viewer models remain subject
-to their own licenses and stay outside the source distribution and library installation.
+All rights reserved. The bundled Comic Sans MS font and Sarge viewer fixture
+retain their own licensing terms. The library installation excludes these test assets.
 The 3D module installs the fastgltf, simdjson, and simdutf licenses. The
 example GLB meshes are original simplegl assets under the project's MIT license.

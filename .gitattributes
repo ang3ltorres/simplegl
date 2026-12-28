@@ -1,0 +1,12 @@
+*.glb binary
+*.bin binary
+*.TTF binary
+*.bmp binary
+*.jpg binary
+*.png binary
+*.ppm binary
+*.tga binary
+*.flac binary
+*.mp3 binary
+*.ogg binary
+*.wav binary

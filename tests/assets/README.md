@@ -1,15 +1,15 @@
 # Test assets
 
-If you have a licensed copy of Comic Sans MS, place it here as `COMIC.TTF`
-before configuring. The examples and text tests can also use the system
+The examples and text tests include Comic Sans MS as `COMIC.TTF`.
+They can also use the system
 DejaVu Sans or Liberation Sans. Override the choice with
 `-DSIMPLEGL_PONG_FONT=/path/to/font.ttf`. The library itself needs no font file.
 
 `gltf/` contains original fixtures for an external geometry buffer, node transforms,
 normalized vertex colors and malformed input. The 3D tests also use the original
-GLB meshes in `examples/assets/scene3d`. If you have the private viewer
-fixture, place it here as `sarge.glb` to enable the optional viewer test.
-Keep the private font and viewer fixture out of Git.
+GLB meshes in `examples/assets/scene3d`. The bundled `sarge.glb` is an
+Army Men viewer fixture for the optional `simplegl.sarge` smoke test.
+The font and the viewer fixture retain their own licensing terms.
 
 ## Audio fixtures
 
