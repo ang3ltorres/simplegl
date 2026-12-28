@@ -110,6 +110,9 @@ public:
     void respawn(Vec3 feet);
     [[nodiscard]] Vec3 feet(float interpolation = 1.0f) const;
     [[nodiscard]] bool on_platform() const;
+    // The kinematic box most directly opposing this motion in the last
+    // contact update. The direction need not be normalized. No ray cast.
+    [[nodiscard]] std::optional<std::size_t> blocking_box(Vec3 direction) const noexcept;
     // A network-driven character blocks others but skips local integration
     // until move() or respawn() returns control to the simulation.
     // An optional replacement capsule is applied without a local clearance test.

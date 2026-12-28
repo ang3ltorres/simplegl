@@ -19,6 +19,10 @@ loading with fastgltf.
 The core's optional physics support provides a Jolt-based capsule controller,
 static mesh collision, and a moving lift through `<simplegl/physics.hpp>`.
 Kinematic boxes accept full rigid transforms for tilting platforms.
+`Character::blocking_box(direction)` returns the handle of the kinematic
+box that most directly blocked the capsule in the last contact update.
+It reads existing contacts, including compound shapes and barriers hidden
+from rays. It returns an empty optional when no box opposed that direction.
 Debris exposes the last simulated center of each part and accepts additive
 linear and angular velocity, including after the body has gone to sleep.
 World stepping is synchronous. In scenes with debris and at least 192 active

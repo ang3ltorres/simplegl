@@ -593,6 +593,25 @@ bool Character::on_platform() const
     return id == scene.lift || scene.box_handle(id).has_value();
 }
 
+std::optional<std::size_t> Character::blocking_box(Vec3 direction) const noexcept
+{
+    if (state_->external) return std::nullopt;
+    const auto movement = to_jolt(direction);
+    std::optional<std::size_t> result;
+    float opposition = 0;
+    for (const auto& contact : state_->controller->GetActiveContacts()) {
+        // Predictive contacts and sensors have not blocked the capsule.
+        if (!contact.mHadCollision || contact.mWasDiscarded || contact.mBodyB.IsInvalid()) continue;
+        const float strength = -contact.mContactNormal.Dot(movement);
+        if (strength <= opposition) continue;
+        if (const auto handle = state_->world->box_handle(contact.mBodyB)) {
+            result = handle;
+            opposition = strength;
+        }
+    }
+    return result;
+}
+
 void Character::set_external_position(Vec3 feet, std::optional<CharacterCapsule> capsule)
 {
     if (!detail::finite(feet)) throw std::invalid_argument("character position must be finite");

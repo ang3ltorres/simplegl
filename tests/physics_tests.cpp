@@ -24,10 +24,53 @@ int main() {
             world.step();
         }
         if (allowed.feet().z<1 || blocked.feet().z>-.4f || world.cast_ray({0,1,-1},{0,0,2})) return 1;
+        if (blocked.blocking_box({0,0,4})!=barrier || allowed.blocking_box({0,0,4}) ||
+            blocked.blocking_box({0,0,-1}) || blocked.blocking_box({}))
+            throw std::runtime_error("incorrect directional contact for a ray-invisible barrier");
         blocked.set_collision_groups(1);
+        if (blocked.blocking_box({0,0,1})) throw std::runtime_error("ignored barrier still blocks the capsule");
         for (int i=0; i<30; ++i) { blocked.move({0,0,4}); world.step(); }
         if (blocked.feet().z<1) return 1;
         world.remove_kinematic_box(barrier);
+    }
+    // The upper rail touches the capsule above the point a waist-high ray
+    // tests. The compound's public handle must survive this distinction.
+    {
+        const auto rail = world.add_kinematic_box({0,0,0}, {1,.1f,.1f});
+        const std::array parts{
+            ColliderBox{translation({0,1.35f,0}), {2,.08f,.15f}},
+            ColliderBox{translation({-2,.7f,0}), {.1f,.7f,.1f}}
+        };
+        world.set_kinematic_boxes(rail,parts);
+        Character walker(world, {0,0,-2});
+        const auto walk = [&] {
+            for (int i=0;i<60;++i) { walker.move({0,0,4}); world.step(); }
+            if (walker.blocking_box({0,0,1})!=rail || world.cast_ray({0,.8f,-1},{0,0,2}))
+                throw std::runtime_error("missed an upper contact on a compound body");
+        };
+        walk();
+        walker.set_external_position({0,0,-2});
+        if (walker.blocking_box({0,0,1})) throw std::runtime_error("external character retained a contact");
+        walker.respawn({0,0,-2});
+        if (walker.blocking_box({0,0,1})) throw std::runtime_error("respawn retained a contact");
+        walk();
+        world.remove_kinematic_box(rail);
+        const auto replacement = world.add_kinematic_box({3,1,0}, {.1f,1,.1f});
+        if (walker.blocking_box({0,0,1})) throw std::runtime_error("removed rail reported as a new box");
+        world.remove_kinematic_box(replacement);
+    }
+    // At a corner choose the face opposing the requested movement, even
+    // when the controller reports both contacts in the same step.
+    {
+        const auto right = world.add_kinematic_box({1,1,0}, {.1f,1,2});
+        const auto end = world.add_kinematic_box({0,1,1}, {2,1,.1f});
+        Character walker(world, {-1,0,-1});
+        for (int i=0;i<60;++i) { walker.move({3,0,3}); world.step(); }
+        if (walker.blocking_box({2,0,1})!=right || walker.blocking_box({1,0,2})!=end ||
+            walker.blocking_box({-1,0,-1}))
+            throw std::runtime_error("wrong contact at a corner");
+        world.remove_kinematic_box(right);
+        world.remove_kinematic_box(end);
     }
     // Both arms of a bent obstacle must retain the same ray handle. Replacing
     // the shape must also update the broad phase and leave the origin fixed.
