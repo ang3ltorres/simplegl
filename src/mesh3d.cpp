@@ -383,7 +383,7 @@ struct Renderer3DState {
     }
 
     void submit(const Mesh3DState* mesh, const Mat4& mvp, bool cull, bool mirrored,
-                GLint textured_location, GLint cutoff_location, auto setup, std::span<const Mat4> palette = {},
+                GLint textured_location, GLint cutoff_location, auto in_bounds, auto setup, std::span<const Mat4> palette = {},
                 Blend blend = Blend::opaque);
 
     void init_unlit_copies() {
@@ -763,13 +763,15 @@ static void draw_ranges(const Mesh3DState* mesh, std::span<const Mesh3DState::Dr
 }
 
 void detail::Renderer3DState::submit(const Mesh3DState* mesh, const Mat4& mvp, bool cull, bool mirrored,
-                                     GLint textured_location, GLint cutoff_location, auto setup, std::span<const Mat4> palette, Blend blend) {
+                                     GLint textured_location, GLint cutoff_location, auto in_bounds, auto setup, std::span<const Mat4> palette, Blend blend) {
     if (!mesh || mesh->device != device) {
         throw std::invalid_argument("3D mesh is empty or belongs to another graphics context");
     }
     const Frustum frustum(mvp);
     const auto ranges = mesh->ranges.empty() ? std::span(&mesh->single, 1) : std::span(mesh->ranges);
-    const auto visible = [&](const auto& range) { return frustum.visible(range.bounds, palette); };
+    const auto visible = [&](const auto& range) {
+        return frustum.visible(range.bounds, palette) && in_bounds(range.bounds);
+    };
     auto first = std::ranges::find_if(ranges, visible);
     RenderAccess::prepare_3d(device, first != ranges.end(), cull, mirrored, blend);
     if (first == ranges.end()) return;
@@ -782,7 +784,7 @@ void Renderer3D::draw(const Mesh3D& mesh, const Mat4& mvp, Color tint, bool cull
     if (blend != Blend::opaque && blend != Blend::alpha && blend != Blend::additive)
         throw std::invalid_argument("invalid 3D blend mode");
     state_->submit(mesh.state_.get(), mvp, cull_back_faces, false,
-                   state_->textured_uniform, state_->cutoff_uniform, [&] {
+                   state_->textured_uniform, state_->cutoff_uniform, [](const auto&) { return true; }, [&] {
         glUseProgram(state_->program);
         glUniformMatrix4fv(state_->mvp_uniform, 1, GL_FALSE, mvp.values.data());
         glUniform4f(state_->tint_uniform, tint.r * channel, tint.g * channel, tint.b * channel,
@@ -882,18 +884,34 @@ void Renderer3D::draw_lit(const Mesh3D& mesh, const Mat4& model, const Mat4& vie
         (mesh.state_->influences == 0) != palette.empty()) throw std::invalid_argument("palette does not match mesh");
     const auto& lit = overlay ? (palette.empty() ? state_->projected : state_->animated_projected) :
                                 (palette.empty() ? state_->regular : state_->animated);
+    const Rect* bounds = nullptr;
     if (overlay) {
-        const auto& area = overlay->area;
+        const auto valid = [](Rect r) {
+            return r.width > 0 && r.height > 0 && std::isfinite(r.width) && std::isfinite(r.height) &&
+                   std::isfinite(r.x) && std::isfinite(r.y);
+        };
         if (!overlay->mask || overlay->mask.device_ != state_->device || overlay->mask.format() != TextureFormat::mask8 ||
-            !(area.width > 0 && area.height > 0) || !std::isfinite(area.width) || !std::isfinite(area.height) ||
-            !std::isfinite(area.x) || !std::isfinite(area.y))
+            !valid(overlay->area) || (overlay->draw_bounds && !valid(*overlay->draw_bounds)))
             throw std::invalid_argument("planar overlay requires a mask from this renderer and a finite positive area");
+        if (palette.empty() && overlay->draw_bounds) bounds = &*overlay->draw_bounds;
         if (!lit.id) {
             detail::RenderAccess::make_current(state_->device);
             state_->init_lit(!palette.empty(), false, true);
         }
     }
-    state_->submit(mesh.state_.get(), mvp, cull_back_faces, normal.mirrored, lit.textured, lit.cutoff, [&] {
+    const auto in_bounds = [&](const Frustum::Box& box) {
+        if (!bounds) return true;
+        const auto& m = model.values;
+        const auto overlaps = [&](std::size_t i, float start, float length) {
+            const Vec3 axis{m[i],m[i+4],m[i+8]};
+            const Vec3 absolute{std::abs(axis.x),std::abs(axis.y),std::abs(axis.z)};
+            const float center = dot(axis, box.center) + m[i+12];
+            const float radius = dot(absolute, box.extent);
+            return center + radius >= start && center - radius <= start + length;
+        };
+        return overlaps(0, bounds->x, bounds->width) && overlaps(2, bounds->y, bounds->height);
+    };
+    state_->submit(mesh.state_.get(), mvp, cull_back_faces, normal.mirrored, lit.textured, lit.cutoff, in_bounds, [&] {
         glUseProgram(lit.id);
         if (overlay) {
             const auto& r = overlay->area;

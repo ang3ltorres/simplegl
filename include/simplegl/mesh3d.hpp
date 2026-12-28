@@ -105,6 +105,9 @@ struct PlanarOverlay {
     const Texture& mask;
     Rect area;
     Color color;
+    // Optional world XZ bounds for rigid surfaces. Whole draw ranges
+    // outside may be skipped. Include any geometry needed for depth.
+    std::optional<Rect> draw_bounds{};
 };
 
 // Blend lit surfaces into a solid color by radial distance from the eye.

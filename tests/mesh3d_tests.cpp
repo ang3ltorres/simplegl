@@ -666,6 +666,22 @@ void textured_cutout() {
         color_is(pixel(image,48,48), {0,0,0}, "overlay preserves cutouts");
         renderer.end();
     }
+    auto limited = overlay;
+    const auto check_bounds = [&](Rect area, std::size_t triangles) {
+        limited.draw_bounds = area;
+        renderer.begin();
+        scene.draw_lit(belt, model, vp, {4,2,4}, flat, {}, false, {}, {}, 0, {}, &limited);
+        expect(renderer.stats().triangles == triangles, "world XZ bounds on a transformed surface");
+        renderer.end();
+    };
+    check_bounds({-1,-1,2,2}, 0);
+    check_bounds({3,4,2,1}, 0);
+    check_bounds({1,6,1,2}, 0);
+    check_bounds({4,7.5f,1,1}, 2);
+    limited.draw_bounds = Rect{};
+    expect_throw<std::invalid_argument>([&] {
+        scene.draw_lit(belt, model, vp, {}, flat, {}, false, {}, {}, 0, {}, &limited);
+    }, "invalid overlay draw bounds");
     const PlanarOverlay invalid{mask,{},red};
     expect_throw<std::invalid_argument>([&] {
         scene.draw_lit(belt, model, vp, {}, flat, {}, false, {}, {}, 0, {}, &invalid);

@@ -472,6 +472,13 @@ distance fog. The first row maps to the minimum Z, and the edge texels
 extend outside the rectangle. This works with cutouts and animated poses.
 Draws without an overlay retain their original shaders.
 
+For large rigid meshes, `PlanarOverlay::draw_bounds` optionally gives the
+world XZ rectangle that still needs drawing. A draw range entirely outside
+the rectangle can skip submission. Use this only if removing its depth is
+safe. For example, include hills between the camera and a visible surface.
+The rectangle is a culling hint. The mask still controls the color of any
+range that crosses the boundary. Skinned meshes ignore the hint.
+
 The unlit `draw` overload accepts
 `Blend::alpha` or `Blend::additive` after the culling flag. Render opaque
 geometry first, then translucent faces back to front. These passes keep
