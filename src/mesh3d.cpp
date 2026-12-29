@@ -442,14 +442,12 @@ struct Renderer3DState {
 
     ~Renderer3DState() {
         if (device && RenderAccess::make_current_noexcept(device)) {
-            glDeleteProgram(program);
-            glDeleteProgram(unlit_copies);
-            glDeleteProgram(projected.id);
-            glDeleteProgram(animated_projected.id);
-            glDeleteProgram(regular.id);
-            glDeleteProgram(animated.id);
-            glDeleteProgram(copies.id);
-            glDeleteProgram(animated_copies.id);
+            // Some GLES translators reject a zero program name. Only variants
+            // used by this scene were compiled.
+            for (const GLuint id : {program, unlit_copies, projected.id, animated_projected.id,
+                                    regular.id, animated.id, copies.id, animated_copies.id}) {
+                if (id) glDeleteProgram(id);
+            }
         }
     }
 };

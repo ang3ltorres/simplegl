@@ -16,7 +16,7 @@ struct NetworkEvent {
     std::span<const std::byte> payload{}; // Valid only until the next poll on this host.
 };
 
-// Poll regularly on the application thread. Linux uses ENet over IPv4 UDP.
+// Poll regularly on the application thread. Linux and Android use ENet over IPv4 UDP.
 // Browsers use reliable WebSockets on the page's origin. Pass an empty
 // address and use the port as the room number for both host and guests.
 class NetworkHost final {
@@ -32,6 +32,9 @@ public:
     [[nodiscard]] std::uint16_t port() const noexcept;
     bool poll(NetworkEvent& event);
     bool send(std::size_t peer, std::span<const std::byte> payload, bool reliable = false);
+    // Native peers may need extra time while both sides load a level.
+    // Pass zero to restore ENet defaults. Browser timeouts belong to the browser.
+    void set_timeout(std::size_t peer, std::uint32_t milliseconds = 0) noexcept;
     void disconnect(std::size_t peer, std::uint32_t reason = 0) noexcept;
     void flush() noexcept;
 

@@ -123,6 +123,8 @@ bool NetworkHost::send(std::size_t peer, std::span<const std::byte> payload, boo
     return state_->write(packet, peer, payload);
 }
 
+void NetworkHost::set_timeout(std::size_t, std::uint32_t) noexcept {}
+
 void NetworkHost::disconnect(std::size_t peer, std::uint32_t reason) noexcept {
     state_->write(drop_peer, peer, std::as_bytes(std::span(&reason, 1)));
 }

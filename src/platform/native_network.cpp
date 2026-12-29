@@ -101,6 +101,11 @@ bool NetworkHost::send(std::size_t peer, std::span<const std::byte> payload, boo
     return false;
 }
 
+void NetworkHost::set_timeout(std::size_t peer, std::uint32_t milliseconds) noexcept {
+    if (peer < state_->host->peerCount)
+        enet_peer_timeout(&state_->host->peers[peer], 0, milliseconds, milliseconds);
+}
+
 void NetworkHost::disconnect(std::size_t peer, std::uint32_t reason) noexcept {
     if (peer < state_->host->peerCount) enet_peer_disconnect(&state_->host->peers[peer], reason);
 }
