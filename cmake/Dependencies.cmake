@@ -94,6 +94,7 @@ if(SIMPLEGL_BUILD_PHYSICS)
     function(simplegl_fetch_jolt)
         # Build only the CPU physics library. Keep x86-64 at its baseline SIMD level.
         set(JPH_BUILD_SHARED_LIBS OFF)
+        set(CROSS_PLATFORM_DETERMINISTIC ON)
         set(OVERRIDE_CXX_FLAGS OFF)
         set(INTERPROCEDURAL_OPTIMIZATION OFF)
         set(GENERATE_DEBUG_SYMBOLS OFF)

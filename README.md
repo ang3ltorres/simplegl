@@ -1,8 +1,8 @@
 # simplegl
 
-A small C++20 2D and 3D rendering library for **Linux and WebAssembly**.
-Linux uses GCC, SDL3 and EGL. The browser build uses Emscripten and SDL3.
-Both run the same OpenGL ES 3.0 renderer and GLSL ES `#version 300 es` shaders
+A small C++20 2D and 3D rendering library for **Linux, Android and WebAssembly**.
+Linux uses GCC and Android uses the NDK. Both use SDL3 and EGL.
+The browser build uses Emscripten and SDL3. All three run the same OpenGL ES 3.0 renderer and GLSL ES `#version 300 es` shaders
 through native GLES or [WebGL 2](https://emscripten.org/docs/porting/multimedia_and_graphics/OpenGL-support.html).
 
 The current API covers textured sprites, atlas regions, solid rectangles,
@@ -74,6 +74,28 @@ The demo needs no external assets. Escape closes it. For a short smoke run:
 ./build/release/simplegl_demo --hidden --frames 3
 ```
 
+## Android
+
+On Linux, install a side-by-side Android NDK with the Android SDK tools. The
+[NDK CMake toolchain](https://developer.android.com/ndk/guides/cmake) selects
+its own compiler. The host build still uses GCC. The wrapper searches
+`ANDROID_HOME`, `ANDROID_SDK_ROOT` and then `~/Android/Sdk`. Use
+`-DSIMPLEGL_ANDROID_NDK=/absolute/path/to/ndk` to pin a version.
+
+```sh
+cmake -S . -B build -G "Unix Makefiles"
+cmake --build build --target android
+```
+
+This builds libraries for arm64-v8a and x86_64 with API 26 as the minimum.
+Each ABI has its own `build/android/<abi>` directory. Set
+`-DANDROID_ABIS=arm64-v8a` for a single architecture. The Android build
+uses shared SDL3, native GLES 3, AAudio/OpenSL ES and ENet. To ship an app,
+use [SDLActivity](https://wiki.libsdl.org/SDL3/README-android), include
+`<SDL3/SDL_main.h>` in the entry point, and link the game as `libmain.so`.
+Package it with `libSDL3.so` and the matching SDL Java sources. The game
+owns its manifest, assets, signing key and Android permission prompts.
+
 ## WebAssembly
 
 Install and activate the [Emscripten SDK](https://emscripten.org/docs/getting_started/downloads.html)
@@ -143,10 +165,16 @@ The browser can render into a full-window `<canvas id="canvas">` sized with CSS.
 Jolt uses one serial job queue on the web. No shared memory or cross-origin
 isolation headers are required. Physics builds use WebAssembly SIMD.
 
+For lockstep movement, the physics component also supplies
+`<simplegl/simulation_math.hpp>`. `simplegl::sim` exposes Jolt trigonometry
+for bounded angles in radians and a length helper. Use `-ffp-contract=off`
+in gameplay code and define portable random sampling and explicit update order.
+Cross-platform deterministic math alone cannot synchronize game state.
+
 ### Networking
 
-`simplegl::network` exposes the same `NetworkHost` API on both targets.
-Linux connects to IPv4 hosts over ENet. A browser uses a
+`simplegl::network` exposes the same `NetworkHost` API on all targets.
+Linux and Android connect directly over IPv4 with ENet. A browser uses a
 [WebSocket](https://emscripten.org/docs/porting/networking.html) relay on the
 page's origin. Use the same nonzero port number as the room ID on each end
 and an empty address on the browser client. All web packets are reliable
@@ -173,7 +201,7 @@ SHA-256 checks, and TLS verification.
 | stb_image | 2.34, commit `6b5799bae8a1fe3792691ef4b72ae26434c3e799` | Fetch through CMake; compile PNG/JPEG/BMP/TGA decoding into a separate core archive object, linked only if file loading is used |
 | fastgltf | 1.0.2 | CMake fetches and builds the static glTF parser with its pinned simdjson and simdutf dependencies when 3D is enabled |
 | LZ4 | 1.10.0 | Enable `SIMPLEGL_BUILD_COMPRESSION` to link `simplegl::compression` for bounded LZ4 blocks. Disabled by default. |
-| ENet | 1.3.18 | CMake builds the Linux transport when networking is enabled. The browser uses the SDK WebSocket API. |
+| ENet | 1.3.18 | CMake builds the native transport when networking is enabled. The browser uses the SDK WebSocket API. |
 | Jolt Physics | 5.7.0 | CMake fetches and builds the static CPU library when `SIMPLEGL_BUILD_PHYSICS` is enabled |
 
 Sources stay under `build/release/_deps`. Subsequent configure/build steps reuse

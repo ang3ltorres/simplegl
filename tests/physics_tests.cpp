@@ -1,5 +1,6 @@
 #include <simplegl/height_field.hpp>
 #include <simplegl/physics.hpp>
+#include <simplegl/simulation_math.hpp>
 
 #include <cmath>
 #include <limits>
@@ -8,6 +9,17 @@
 using namespace simplegl;
 
 int main() {
+    if (sim::atan2(0, 0) != 0 || sim::hypot(3, 4, 12) != 13)
+        throw std::runtime_error("invalid stationary heading or vector length");
+    for (float angle : {-2.9f, -1.0f, 0.f, 0.5f, 2.5f}) {
+        const auto [s, c] = sim::sincos(angle);
+        if (std::abs(s - std::sin(angle)) > 1e-5f || std::abs(c - std::cos(angle)) > 1e-5f ||
+            std::abs(sim::atan2(s, c) - angle) > 1e-5f ||
+            std::abs(sim::atan(angle) - std::atan(angle)) > 1e-5f ||
+            std::abs(sim::asin(s) - std::asin(s)) > 1e-5f)
+            throw std::runtime_error("simulation trigonometry changed quadrant");
+    }
+
     // Terrain and rigid transforms must also link with the 3D renderer disabled.
     const MeshData floor = HeightField({-5,0,-5}, 2, 2, 10, {0,0,0,0}).mesh();
     PhysicsWorld world(floor);

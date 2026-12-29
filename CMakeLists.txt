@@ -2,19 +2,26 @@ cmake_minimum_required(VERSION 3.24)
 project(simplegl VERSION 0.1.0 LANGUAGES C CXX)
 
 include(cmake/WebAssembly.cmake)
+include(cmake/Android.cmake)
 if(EMSCRIPTEN)
-    set(simplegl_platform web)
+    set(simplegl_backend web)
     set(SIMPLEGL_STATIC_SDL ON)
     set(SIMPLEGL_USE_SYSTEM_SDL OFF)
     # C libraries using setjmp (FreeType) must agree with C++ exception handling.
     add_compile_options(-fwasm-exceptions)
     add_link_options(-fwasm-exceptions)
-elseif(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR ANDROID)
-    message(FATAL_ERROR "simplegl supports Linux and WebAssembly (Emscripten)")
+elseif(ANDROID)
+    set(simplegl_backend native)
+    set(SIMPLEGL_STATIC_SDL OFF)
+    set(SIMPLEGL_USE_SYSTEM_SDL OFF)
+    set(SIMPLEGL_BUILD_EXAMPLES OFF)
+    set(SIMPLEGL_BUILD_TESTS OFF)
+elseif(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "simplegl supports Linux, Android and WebAssembly (Emscripten)")
 elseif(NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR NOT CMAKE_C_COMPILER_ID STREQUAL "GNU")
     message(FATAL_ERROR "Use GCC/G++ (-DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++)")
 else()
-    set(simplegl_platform linux)
+    set(simplegl_backend native)
 endif()
 
 option(SIMPLEGL_BUILD_EXAMPLES "Build rendering/audio demos, benchmark, Pong, and the 3D scene" ${PROJECT_IS_TOP_LEVEL})
@@ -64,7 +71,7 @@ function(simplegl_configure target)
     endif()
 endfunction()
 
-add_library(simplegl STATIC src/renderer.cpp src/platform/${simplegl_platform}.cpp
+add_library(simplegl STATIC src/renderer.cpp src/platform/${simplegl_backend}.cpp
     src/sprite.cpp src/image.cpp src/stb_image_backend.c)
 add_library(simplegl::simplegl ALIAS simplegl)
 target_compile_features(simplegl PUBLIC cxx_std_20 PRIVATE c_std_99)
@@ -87,11 +94,13 @@ if(SIMPLEGL_BUILD_PHYSICS OR SIMPLEGL_BUILD_3D)
 endif()
 
 if(SIMPLEGL_BUILD_PHYSICS)
-    target_sources(simplegl PRIVATE src/physics.cpp)
+    target_sources(simplegl PRIVATE src/physics.cpp src/simulation_math.cpp)
     # Keep the controller subclass on Jolt's RTTI setting.
     if(NOT SIMPLEGL_SANITIZERS)
         set_property(SOURCE src/physics.cpp APPEND PROPERTY COMPILE_OPTIONS -fno-rtti)
     endif()
+    # Match the deterministic Jolt build in controller and terrain math.
+    target_compile_options(simplegl PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-ffp-contract=off>)
     target_link_libraries(simplegl PRIVATE Jolt::Jolt)
 endif()
 
@@ -101,6 +110,7 @@ if(SIMPLEGL_BUILD_3D)
     set_target_properties(simplegl_3d PROPERTIES EXPORT_NAME three_d)
     target_link_libraries(simplegl_3d PUBLIC simplegl::simplegl PRIVATE fastgltf::fastgltf)
     target_include_directories(simplegl_3d SYSTEM PRIVATE ${simplegl_fastgltf_SOURCE_DIR}/include)
+    target_compile_options(simplegl_3d PRIVATE -ffp-contract=off)
     simplegl_configure(simplegl_3d)
 endif()
 
@@ -139,7 +149,7 @@ if(SIMPLEGL_BUILD_COMPRESSION)
 endif()
 
 if(SIMPLEGL_BUILD_NETWORK)
-    add_library(simplegl_network STATIC src/platform/${simplegl_platform}_network.cpp)
+    add_library(simplegl_network STATIC src/platform/${simplegl_backend}_network.cpp)
     add_library(simplegl::network ALIAS simplegl_network)
     set_target_properties(simplegl_network PROPERTIES EXPORT_NAME network)
     target_compile_features(simplegl_network PUBLIC cxx_std_20)
@@ -150,7 +160,7 @@ if(SIMPLEGL_BUILD_NETWORK)
 endif()
 
 # Keep system libraries and host-specific link options together.
-include(cmake/platform/${simplegl_platform}.cmake)
+include(cmake/platform/${simplegl_backend}.cmake)
 
 # Prefer the local demo font. A source-only checkout can run all text
 # examples and tests with a proportional TrueType font from the system.
@@ -357,10 +367,11 @@ install(FILES ${CMAKE_CURRENT_BINARY_DIR}/simpleglConfig.cmake
     ${CMAKE_CURRENT_BINARY_DIR}/simpleglConfigVersion.cmake
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/simplegl)
 
-if(PROJECT_IS_TOP_LEVEL AND NOT EMSCRIPTEN)
+if(PROJECT_IS_TOP_LEVEL AND NOT CMAKE_CROSSCOMPILING)
     foreach(option IN ITEMS BUILD_EXAMPLES BUILD_TESTS BUILD_AUDIO BUILD_TEXT BUILD_3D BUILD_PHYSICS
                             BUILD_COMPRESSION BUILD_NETWORK OPTIMIZE_SIZE)
-        list(APPEND wasm_options "-DSIMPLEGL_${option}=${SIMPLEGL_${option}}")
+        list(APPEND cross_options "-DSIMPLEGL_${option}=${SIMPLEGL_${option}}")
     endforeach()
-    simplegl_add_wasm_target(${wasm_options})
+    simplegl_add_wasm_target(${cross_options})
+    simplegl_add_android_target(android ${cross_options})
 endif()

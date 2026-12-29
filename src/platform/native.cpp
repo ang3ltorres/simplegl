@@ -32,11 +32,13 @@ bool set_vsync(bool requested) {
     return SDL_GL_GetSwapInterval(&interval) && interval != 0;
 }
 
-Size framebuffer_size(SDL_Window* window) {
+Size framebuffer_size(SDL_Window*) {
     // Hidden Wayland windows can report a requested size before the
     // native EGL drawable is resized. Query the actual rendering surface.
-    const EGLDisplay display = SDL_EGL_GetCurrentDisplay();
-    const EGLSurface surface = SDL_EGL_GetWindowSurface(window);
+    // The renderer has made its context current. Query EGL directly because
+    // SDL's Android driver does not implement the window-surface lookup.
+    const EGLDisplay display = eglGetCurrentDisplay();
+    const EGLSurface surface = eglGetCurrentSurface(EGL_DRAW);
     EGLint width = 0;
     EGLint height = 0;
     if (!display || !surface || !eglQuerySurface(display, surface, EGL_WIDTH, &width) ||

@@ -160,9 +160,12 @@ void main() {
     // from the many overlapping fragments of a particle burst.
     if (dissolve > 0.0) {
         // Ordered coverage preserves depth writes without a sorted transparent pass.
-        const int bayer[16] = int[16](0,8,2,10, 12,4,14,6, 3,11,1,9, 15,7,13,5);
+        // Interleave the two low bits to produce a 4x4 Bayer pattern.
+        // Some GLES drivers miscompile dynamically indexed local arrays.
         ivec2 cell = ivec2(gl_FragCoord.xy) & 3;
-        if (float(bayer[cell.y*4+cell.x])+0.5 < dissolve*16.0) discard;
+        int column = cell.x ^ cell.y;
+        int rank = (column & 1) * 8 + (cell.y & 1) * 4 + (column & 2) + (cell.y >> 1);
+        if (float(rank)+0.5 < dissolve*16.0) discard;
     }
 #endif
     vec4 texel = textured ? texture(base_image, uv) : vec4(1.0);

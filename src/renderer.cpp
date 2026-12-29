@@ -268,7 +268,7 @@ struct Device {
     }
 
     ~Device() {
-        assert(SDL_IsMainThread());
+        assert(!video_initialized || SDL_IsMainThread());
         // Partially initialized Devices use the same cleanup path on failure.
         if (context && SDL_GL_MakeCurrent(window, context)) {
             glDeleteBuffers(1, &instance_buffer);
@@ -307,7 +307,6 @@ struct Device {
     }
 
     void initialize(const WindowOptions& options) {
-        require_main_thread();
         if (!options.title || options.size.width <= 0 || options.size.height <= 0 ||
             options.batch_capacity == 0 || options.batch_capacity > 1024 * 1024) {
             throw std::invalid_argument("invalid window options or batch capacity (allowed: 1..1048576)");
@@ -321,6 +320,7 @@ struct Device {
             sdl_error("initializing SDL video");
         }
         video_initialized = true;
+        require_main_thread();
         const auto attribute = [](SDL_GLAttr name, int value) {
             if (!SDL_GL_SetAttribute(name, value)) {
                 sdl_error("setting graphics context attribute");
@@ -708,9 +708,9 @@ void Texture::set_filter(Filter filter) {
 }
 
 Renderer::Renderer(const WindowOptions& options) {
-    // Reject a wrong-thread constructor before creating a Device whose cleanup
-    // itself requires the main thread.
-    require_main_thread();
+    // SDLActivity starts SDL_main on a dedicated thread. SDL records that
+    // thread when video starts. Later renderers must use the same one.
+    if (SDL_WasInit(SDL_INIT_VIDEO)) require_main_thread();
     device_ = std::make_shared<detail::Device>();
     device_->initialize(options);
 }

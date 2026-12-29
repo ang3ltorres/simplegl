@@ -1,4 +1,5 @@
 #include <simplegl/math3d.hpp>
+#include <simplegl/simulation_math.hpp>
 
 #include <cmath>
 #include <numbers>
@@ -6,13 +7,21 @@
 
 namespace simplegl {
 namespace {
+sim::SinCos rotation(float angle) {
+#if defined(JPH_CROSS_PLATFORM_DETERMINISTIC)
+    // Use identical transforms for simulation and rendering. Fall back to
+    // full argument reduction for unusually large graphics-only angles.
+    if (std::abs(angle) < 8192.f) return sim::sincos(angle);
+#endif
+    return {std::sin(angle), std::cos(angle)};
+}
 void finite(Vec3 value) {
     if (!std::isfinite(value.x) || !std::isfinite(value.y) || !std::isfinite(value.z)) {
         throw std::invalid_argument("3D vectors must be finite");
     }
 }
 Vec3 normalized(Vec3 value) {
-    const float length = std::hypot(value.x, value.y, value.z);
+    const float length = sim::hypot(value.x, value.y, value.z);
     if (!std::isfinite(length) || length <= 1e-6f) throw std::invalid_argument("camera direction is degenerate");
     return value * (1.0f / length);
 }
@@ -53,13 +62,13 @@ Mat4 scaling(Vec3 scale) {
 
 Mat4 rotation_y(float radians) {
     if (!std::isfinite(radians)) throw std::invalid_argument("rotation must be finite");
-    const float c = std::cos(radians), s = std::sin(radians);
+    const auto [s, c] = rotation(radians);
     return {{c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, 0, 0, 0, 1}};
 }
 
 Mat4 rotation_x(float radians) {
     if (!std::isfinite(radians)) throw std::invalid_argument("rotation must be finite");
-    const float c = std::cos(radians), s = std::sin(radians);
+    const auto [s, c] = rotation(radians);
     return {{1, 0, 0, 0, 0, c, s, 0, 0, -s, c, 0, 0, 0, 0, 1}};
 }
 
