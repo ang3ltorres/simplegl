@@ -493,6 +493,19 @@ void depth_and_pipeline() {
     renderer.read_pixels(image);
     color_is(pixel(image, 32, 32), red, "2D clip does not clip full-frame 3D draws");
     color_is(pixel(image, 1, 1), yellow, "2D clip restored after 3D");
+
+    renderer.clear_depth();
+    renderer.fill_rect({0, 0, 64, 64}, blue);
+    renderer.read_pixels(image);
+    color_is(pixel(image, 1, 1), blue, "sprite pass resumes after a depth clear");
+    color_is(pixel(image, 32, 32), red, "depth clear preserves the requested clip");
+
+    // Uploading a mesh replaces buffer bindings even before the mesh draws.
+    const auto upload = scene.create_mesh(triangle(0.f, blue));
+    renderer.fill_rect({0, 0, 64, 64}, yellow);
+    renderer.read_pixels(image);
+    color_is(pixel(image, 1, 1), yellow, "sprite buffer restored after mesh upload");
+    scene.draw(upload, {});
     renderer.end();
     renderer.set_clip(std::nullopt);
 

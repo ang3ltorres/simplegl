@@ -220,6 +220,9 @@ struct Device {
     bool triangles{};
     enum class ImageKind : GLint { straight, premultiplied, solid, mask };
     ImageKind batch_kind{};
+    // A sprite pass can span many font and image batches. Changing the view,
+    // clip, target, blend mode or pipeline invalidates this state as a unit.
+    std::optional<ImageKind> sprite_state;
     FrameStats frame_stats{};
     bool frame_active{};
     Rect view{};
@@ -233,6 +236,7 @@ struct Device {
 
     // Flush before calling; binding and default-view changes do not allocate.
     void bind_target(RenderTextureState* next) noexcept {
+        sprite_state.reset();
         const auto previous_size = target_size();
         target = next;
         // A freshly allocated or previously sampled render texture may still
@@ -251,6 +255,7 @@ struct Device {
     }
 
     void clear_current(Color color) noexcept {
+        sprite_state.reset();
         glDisable(GL_SCISSOR_TEST);
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         constexpr float channel = 1.0f / 255.0f;
@@ -416,25 +421,12 @@ struct Device {
                   static_cast<GLsizei>(right - left), static_cast<GLsizei>(bottom - top));
     }
 
-    // Caller has made this Device's context current. This path cannot allocate
-    // C++ storage or throw, including when called by Texture's destructor.
-    void flush_current() noexcept {
-        if (count == 0) return;
-
-        if (pipeline_3d) {
-            glDisable(GL_DEPTH_TEST);
-            glDepthMask(GL_FALSE);
-            glDisable(GL_CULL_FACE);
-            pipeline_3d = false;
-        }
-
+    void begin_sprite_pass() const noexcept {
         glUseProgram(program);
-        const bool solid = batch_texture == 0;
-        glBindVertexArray(solid ? solid_vao : vao);
         glBindBuffer(GL_ARRAY_BUFFER, instance_buffer);
+        glActiveTexture(GL_TEXTURE0);
         const Size size = target_size();
         glViewport(0, 0, size.width, size.height);
-        glUniform1i(image_kind_uniform, static_cast<GLint>(batch_kind));
         glUniform1i(output_premultiplied_uniform, (target || blend != Blend::opaque) ? 1 : 0);
         const float sx = 2.0f / view.width;
         const float sy = -2.0f / view.height;
@@ -445,13 +437,31 @@ struct Device {
         } else {
             glEnable(GL_BLEND);
             glBlendEquation(GL_FUNC_ADD);
-            if (blend == Blend::alpha) {
-                glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-            } else {
-                glBlendFuncSeparate(GL_ONE, GL_ONE, GL_ONE, GL_ONE);
-            }
+            const GLenum dst = blend == Blend::alpha ? GL_ONE_MINUS_SRC_ALPHA : GL_ONE;
+            glBlendFuncSeparate(GL_ONE, dst, GL_ONE, dst);
         }
-        glActiveTexture(GL_TEXTURE0);
+    }
+
+    // Caller has made this Device's context current. This path cannot allocate
+    // C++ storage or throw, including when called by Texture's destructor.
+    void flush_current() noexcept {
+        if (count == 0) return;
+
+        if (pipeline_3d) {
+            glDisable(GL_DEPTH_TEST);
+            glDepthMask(GL_FALSE);
+            glDisable(GL_CULL_FACE);
+            pipeline_3d = false;
+            sprite_state.reset();
+        }
+        const bool solid = batch_texture == 0;
+        if (!sprite_state) begin_sprite_pass();
+        if (sprite_state != batch_kind) {
+            glBindVertexArray(solid ? solid_vao : vao);
+            glUniform1i(image_kind_uniform, static_cast<GLint>(batch_kind));
+            sprite_state = batch_kind;
+        }
+        // Creation and updates can bind a texture between draws.
         glBindTexture(GL_TEXTURE_2D, batch_texture);
 
         // Replace the store and upload in one call. Small HUD batches only
@@ -568,7 +578,12 @@ RenderTextureState::~RenderTextureState() {
 }
 
 std::shared_ptr<Device> RenderAccess::device(Renderer& renderer) { return renderer.device_; }
-void RenderAccess::make_current(const std::shared_ptr<Device>& device) { require_main_thread(); device->make_current(); }
+void RenderAccess::make_current(const std::shared_ptr<Device>& device) {
+    require_main_thread();
+    device->make_current();
+    // A mesh upload can replace both the VAO and the vertex buffer.
+    device->sprite_state.reset();
+}
 bool RenderAccess::make_current_noexcept(const std::shared_ptr<Device>& device) noexcept {
     assert(SDL_IsMainThread());
     return SDL_GL_GetCurrentContext() == device->context || SDL_GL_MakeCurrent(device->window, device->context);
@@ -830,6 +845,7 @@ void Renderer::clear_depth() {
     if (!device_->target_has_depth()) return;
     device_->make_current();
     device_->flush_current();
+    device_->sprite_state.reset();
     glDisable(GL_SCISSOR_TEST);
     glDepthMask(GL_TRUE);
     glClearDepthf(1.0f);
@@ -842,7 +858,14 @@ void Renderer::end() {
     device_->make_current();
     device_->flush_current();
     const bool present = device_->target == nullptr;
-    device_->bind_target(nullptr);
+    if (!present) {
+        device_->bind_target(nullptr);
+    } else if (device_->depth_enabled) {
+        // Presentation only needs color. A tile GPU can drop window depth
+        // on-chip. Offscreen targets may be used again, so leave them intact.
+        constexpr GLenum attachment = GL_DEPTH;
+        glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &attachment);
+    }
     device_->frame_active = false;
     if (present && !SDL_GL_SwapWindow(device_->window)) sdl_error("presenting frame");
 }
@@ -912,6 +935,7 @@ void Renderer::set_view(Rect world) {
     }
     if (device_->view != world) {
         device_->flush();
+        device_->sprite_state.reset();
         device_->view = world;
     }
     device_->custom_view = true;
@@ -923,6 +947,7 @@ void Renderer::reset_view() {
     const Rect world{0, 0, static_cast<float>(size.width), static_cast<float>(size.height)};
     if (device_->view != world) {
         device_->flush();
+        device_->sprite_state.reset();
         device_->view = world;
     }
     device_->custom_view = false;
@@ -935,6 +960,7 @@ void Renderer::set_clip(std::optional<PixelRect> clip) {
     }
     if (device_->clip != clip) {
         device_->flush();
+        device_->sprite_state.reset();
         device_->clip = clip;
     }
 }
@@ -946,6 +972,7 @@ void Renderer::set_blend(Blend blend) {
     }
     if (blend != device_->blend) {
         device_->flush();
+        device_->sprite_state.reset();
         device_->blend = blend;
     }
 }
