@@ -483,6 +483,14 @@ optional `mesh` indexes `meshes`, where each entry has a name and local
 corresponding node transforms. Empty nodes carry transforms with no draw
 cost. Use `load_gltf` for a baked skin or `load_animated_gltf` for clips.
 
+When several models use the same image, hold `auto batch = scene.cache_textures();`
+around their `create_mesh` calls. A matching encoded image, sampler and RGBA
+transform share one upload. Use deterministic transforms in this scope. The
+last batch handle releases the comparison data and each mesh keeps its GPU
+images alive. Use `batch.uploads()`, `batch.reused()` and `batch.bytes_saved()`
+to measure reuse. The byte count covers RGBA base levels before mipmaps.
+Batches are local to one `Renderer3D`.
+
 3D depth storage is opt-in through `WindowOptions::depth_buffer` or
 `RenderTextureOptions::depth_buffer`. Ordinary 2D windows and render textures
 remain depth-free. `Renderer3D` can be constructed on a depth-free window for

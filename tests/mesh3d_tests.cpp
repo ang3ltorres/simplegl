@@ -652,7 +652,29 @@ void textured_cutout() {
     quad.textures.push_back({.image = {bytes.begin(), bytes.end()},
         .min_filter = MeshFilter::nearest, .mag_filter = MeshFilter::nearest});
     quad.draw_ranges.push_back({.index_count = 6, .texture = 0, .alpha_cutoff = 0.75f});
-    auto original = scene.create_mesh(quad);
+    Mesh3D original;
+    {
+        const auto batch = scene.cache_textures();
+        const auto first = scene.create_mesh(quad);
+        const auto nested = scene.cache_textures();
+        original = scene.create_mesh(quad);
+        expect(batch.uploads() == 1 && nested.reused() == 1 && batch.bytes_saved() == 16,
+               "nested batches share a single RGBA image");
+        auto other = quad;
+        other.textures.front().wrap_s = MeshWrap::clamp;
+        const auto clamped = scene.create_mesh(other);
+        other.textures.front().process_rgba = [](std::span<unsigned char> pixels) { pixels[0] = 0; };
+        const auto processed = scene.create_mesh(other);
+        expect(batch.uploads() == 3, "samplers and color transforms are distinct cache keys");
+        other.textures.front().image.clear();
+        expect_throw<std::invalid_argument>([&] { (void)scene.create_mesh(other); }, "empty texture in batch");
+        expect(batch.uploads() == 3 && batch.reused() == 1, "failed uploads do not enter the texture cache");
+    }
+    {
+        const auto next = scene.cache_textures();
+        const auto again = scene.create_mesh(quad);
+        expect(next.uploads() == 1 && next.reused() == 0, "ending a batch drops the encoded keys");
+    }
     auto variant = quad;
     variant.textures.clear();
     const auto mesh = scene.create_mesh(variant, &original);

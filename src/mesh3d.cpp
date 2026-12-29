@@ -12,6 +12,7 @@
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 
 namespace simplegl {
@@ -210,7 +211,7 @@ void check_gl(const char* operation) {
         throw std::runtime_error(std::string(operation) + ": GL error " + std::to_string(error));
     }
 }
-void upload_texture(GLuint& id, const MeshTexture& texture, GLint maximum) {
+std::size_t upload_texture(GLuint& id, const MeshTexture& texture, GLint maximum) {
     if (texture.image.empty() || texture.image.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
         throw std::invalid_argument("invalid encoded mesh texture size");
     }
@@ -238,6 +239,7 @@ void upload_texture(GLuint& id, const MeshTexture& texture, GLint maximum) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, static_cast<GLint>(texture.mag_filter));
     if (min_filter >= GL_NEAREST_MIPMAP_NEAREST) glGenerateMipmap(GL_TEXTURE_2D);
     check_gl("uploading mesh texture");
+    return static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4;
 }
 
 // Extract the six GLES clip planes in mesh space. A range can be skipped
@@ -381,6 +383,8 @@ struct Renderer3DState {
     GLint mvp_uniform{};
     GLint tint_uniform{}, textured_uniform{}, cutoff_uniform{};
     LitProgram regular, animated, copies, animated_copies, projected, animated_projected;
+    GLint maximum_texture_size{};
+    std::weak_ptr<MeshTextureCache> texture_cache;
     std::size_t pose_vectors{};
     std::unique_ptr<float[]> pose_stream;
 
@@ -456,14 +460,48 @@ struct Renderer3DState {
         }
     }
 };
-struct TextureSet {
+// Different models can use different slot numbers for the same image.
+// Ranges store the raw GL name, so sharing adds no work to a draw.
+struct MeshImage {
     std::shared_ptr<Device> device;
-    std::vector<GLuint> ids;
-    ~TextureSet() {
-        if (device && RenderAccess::make_current_noexcept(device))
-            for (const GLuint id : ids) glDeleteTextures(1, &id);
+    GLuint id{};
+    std::size_t bytes{};
+    ~MeshImage() {
+        if (id && RenderAccess::make_current_noexcept(device)) glDeleteTextures(1, &id);
     }
 };
+using TextureSet = std::vector<std::shared_ptr<MeshImage>>;
+
+struct MeshTextureCache {
+    struct Hash {
+        std::size_t operator()(const MeshTexture& source) const noexcept {
+            if (source.image.empty()) return 0;
+            const auto* data = reinterpret_cast<const char*>(source.image.data());
+            // The full key, including sampler and transform, is checked by equality.
+            return std::hash<std::string_view>{}({data, source.image.size()});
+        }
+    };
+    std::unordered_map<MeshTexture, std::shared_ptr<MeshImage>, Hash> images;
+    std::size_t hits{}, saved{};
+};
+
+static std::shared_ptr<MeshImage> acquire_image(const Renderer3DState& renderer,
+                                                const MeshTexture& source, MeshTextureCache* cache) {
+    if (cache) {
+        const auto found = cache->images.find(source);
+        if (found != cache->images.end()) {
+            ++cache->hits;
+            cache->saved += found->second->bytes;
+            return found->second;
+        }
+    }
+    auto image = std::make_shared<MeshImage>();
+    image->device = renderer.device;
+    image->bytes = upload_texture(image->id, source, renderer.maximum_texture_size);
+    // Publish only complete uploads. A rejected asset can be retried.
+    if (cache) cache->images.emplace(source, image);
+    return image;
+}
 
 struct Mesh3DState {
     struct DrawRange {
@@ -521,6 +559,7 @@ Renderer3D::Renderer3D(Renderer& renderer) : state_(std::make_unique<detail::Ren
     auto device = detail::RenderAccess::device(renderer);
     detail::RenderAccess::make_current(device);
     state_->device = std::move(device);
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &state_->maximum_texture_size);
     // Reserve 16 vec4s for lighting and control uniforms. GLES 3 provides
     // at least 256 vectors. Bound the shared scratch buffer to 32 KiB.
     GLint vectors = 0;
@@ -537,11 +576,25 @@ Renderer3D::Renderer3D(Renderer& renderer) : state_(std::make_unique<detail::Ren
 }
 Renderer3D::~Renderer3D() = default;
 
+MeshTextureBatch::MeshTextureBatch(std::shared_ptr<detail::MeshTextureCache> cache) : cache_(std::move(cache)) {}
+std::size_t MeshTextureBatch::uploads() const noexcept { return cache_ ? cache_->images.size() : 0; }
+std::size_t MeshTextureBatch::reused() const noexcept { return cache_ ? cache_->hits : 0; }
+std::size_t MeshTextureBatch::bytes_saved() const noexcept { return cache_ ? cache_->saved : 0; }
+
+MeshTextureBatch Renderer3D::cache_textures() {
+    auto cache = state_->texture_cache.lock();
+    if (!cache) {
+        cache = std::make_shared<detail::MeshTextureCache>();
+        state_->texture_cache = cache;
+    }
+    return MeshTextureBatch(std::move(cache));
+}
+
 Mesh3D Renderer3D::create_mesh(const MeshData& data, const Mesh3D* texture_source) {
     if (texture_source && (!texture_source->state_ || texture_source->state_->device != state_->device ||
                            !texture_source->state_->textures || !data.textures.empty()))
         throw std::invalid_argument("expected texture slots from one mesh on the same renderer device");
-    const auto texture_count = texture_source ? texture_source->state_->textures->ids.size() : data.textures.size();
+    const auto texture_count = texture_source ? texture_source->state_->textures->size() : data.textures.size();
     static_assert(std::is_standard_layout_v<Vertex3D>);
     constexpr auto maximum = static_cast<std::size_t>(std::numeric_limits<GLsizei>::max());
     if (data.vertices.empty() || data.indices.empty() || data.indices.size() % 3 != 0 ||
@@ -695,14 +748,11 @@ Mesh3D Renderer3D::create_mesh(const MeshData& data, const Mesh3D* texture_sourc
         mesh->textures = texture_source->state_->textures;
     } else if (!data.textures.empty()) {
         mesh->textures = std::make_shared<detail::TextureSet>();
-        mesh->textures->device = mesh->device;
-        mesh->textures->ids.resize(texture_count);
-        GLint maximum_texture_size = 0;
-        glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maximum_texture_size);
+        mesh->textures->reserve(texture_count);
+        const auto cache = state_->texture_cache.lock();
         glActiveTexture(GL_TEXTURE0);
-        for (std::size_t i = 0; i < data.textures.size(); ++i) {
-            upload_texture(mesh->textures->ids[i], data.textures[i], maximum_texture_size);
-        }
+        for (const auto& texture : data.textures)
+            mesh->textures->push_back(detail::acquire_image(*state_, texture, cache.get()));
     }
     if (data.draw_ranges.empty()) {
         mesh->single = {0, mesh->index_count, 0, -1, range_bounds(data, data.indices)};
@@ -712,7 +762,7 @@ Mesh3D Renderer3D::create_mesh(const MeshData& data, const Mesh3D* texture_sourc
         for (const auto& range : data.draw_ranges) {
             const auto indices = std::span(data.indices).subspan(range.first_index, range.index_count);
             *ranges++ = {range.first_index * index_size, static_cast<GLsizei>(range.index_count),
-                         range.texture ? mesh->textures->ids[*range.texture] : 0u, range.alpha_cutoff,
+                         range.texture ? (*mesh->textures)[*range.texture]->id : 0u, range.alpha_cutoff,
                          range_bounds(data, indices), range.alpha_blend};
         }
     }

@@ -35,6 +35,7 @@ struct MeshTexture {
     MeshFilter mag_filter{MeshFilter::linear};
     // Optional in-place transform of tightly packed RGBA8 before upload and mip generation.
     void (*process_rgba)(std::span<unsigned char> pixels){};
+    bool operator==(const MeshTexture&) const = default;
 };
 
 struct MeshDrawRange {
@@ -117,7 +118,7 @@ struct DistanceFog {
     float end_distance{};
 };
 
-namespace detail { struct Mesh3DState; struct Renderer3DState; }
+namespace detail { struct Mesh3DState; struct Renderer3DState; struct MeshTextureCache; }
 
 // Lit meshes can use an existing alpha channel as a tint weight.
 // Zero preserves the original color and one applies the full draw tint.
@@ -156,6 +157,19 @@ private:
     std::unique_ptr<detail::Mesh3DState> state_;
 };
 
+// Keep this handle alive while loading related models on the main thread.
+// The last handle releases the encoded keys. Meshes retain their GPU images.
+class MeshTextureBatch final {
+public:
+    [[nodiscard]] std::size_t uploads() const noexcept;
+    [[nodiscard]] std::size_t reused() const noexcept;
+    [[nodiscard]] std::size_t bytes_saved() const noexcept; // RGBA8 base levels, excluding mipmaps.
+private:
+    friend class Renderer3D;
+    explicit MeshTextureBatch(std::shared_ptr<detail::MeshTextureCache> cache);
+    std::shared_ptr<detail::MeshTextureCache> cache_;
+};
+
 // Uses an existing Renderer context. Drawing requires depth_buffer=true on the
 // active window or render texture. Geometry is
 // uploaded once and retained only on the GPU. All use/destruction is main-thread.
@@ -168,6 +182,11 @@ public:
     Renderer3D& operator=(const Renderer3D&) = delete;
     Renderer3D(Renderer3D&&) = delete;
     Renderer3D& operator=(Renderer3D&&) = delete;
+
+    // Within a batch, create_mesh shares identical encoded images with the
+    // same sampler and process_rgba function. The function must be deterministic.
+    // Nested batches on this renderer share a cache. No cache is kept by default.
+    [[nodiscard]] MeshTextureBatch cache_textures();
 
     // Related geometry can reuse an existing mesh's texture slots. In that
     // case leave data.textures empty. Both meshes own the shared images.
