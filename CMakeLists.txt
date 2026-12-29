@@ -83,6 +83,10 @@ endif()
 if(SIMPLEGL_BUILD_PHYSICS)
     find_package(Threads REQUIRED)
     target_sources(simplegl PRIVATE src/physics.cpp)
+    # Keep the controller subclass on Jolt's RTTI setting.
+    if(NOT SIMPLEGL_SANITIZERS)
+        set_property(SOURCE src/physics.cpp APPEND PROPERTY COMPILE_OPTIONS -fno-rtti)
+    endif()
     target_link_libraries(simplegl PRIVATE Jolt::Jolt Threads::Threads)
 endif()
 

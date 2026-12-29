@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <vector>
 
 namespace simplegl {
 
@@ -44,6 +45,18 @@ struct CharacterMotion {
     CharacterCapsule capsule;
     std::uint32_t groups{};
     bool jump{}, external{};
+    // Support is the result of the previous step. Re-querying a crowded
+    // platform after the last rider moved can change the first velocity.
+    enum class Support : std::uint8_t { ground, slope, unsupported, air };
+    Support support = Support::air;
+    Vec3 support_velocity{};
+    std::optional<std::size_t> platform{};
+    bool on_body{};
+    struct Contact {
+        Vec3 normal, surface_normal;
+        std::optional<std::size_t> obstacle;
+    };
+    std::vector<Contact> contacts{};
 };
 
 struct RigidMotion {
@@ -69,6 +82,11 @@ struct DebrisPart {
     Vec3 pivot{}; // World-space joint position.
     float swing = 0.8f;
     float twist = 0.35f;
+    bool sleeping{};
+    // Only captured joints need local frames. Ordinary effects can supply
+    // a world-space pivot as before.
+    struct JointFrame { Vec3 pivot, twist_axis, plane_axis; };
+    std::optional<std::array<JointFrame,2>> frames{};
 };
 
 class Debris final {

@@ -281,8 +281,9 @@ scene first. Kinematic boxes can be recreated in any order. Pass a table from
 new index to saved handle plus the original `kinematic_count()` to
 `restore_kinematic_handles` before restoring characters. This preserves gaps
 and ray exclusions. `Debris::capture` fills a span of `DebrisPart` descriptions
-for a fresh debris effect with the current poses, pivots and velocities.
-Contact caches and joint reference frames are rebuilt on load.
+for a fresh debris effect with the current poses, joint frames, velocities
+and sleeping state. The next step uses the saved character support and
+platform velocity. Jolt rebuilds contact caches and solver impulses.
 
 For selective passage, assign a bit mask with `character.set_collision_groups(mask)`.
 The optional fourth argument to `add_kinematic_box` lists the groups allowed

@@ -88,6 +88,12 @@ int main() {
         if (blocked.blocking_box({0,0,4})!=barrier || allowed.blocking_box({0,0,4}) ||
             blocked.blocking_box({0,0,-1}) || blocked.blocking_box({}))
             throw std::runtime_error("incorrect directional contact for a ray-invisible barrier");
+        const auto stopped = blocked.capture();
+        if (stopped.contacts.empty()) throw std::runtime_error("missing contact with barrier");
+        blocked.respawn({1,0,-4});
+        blocked.restore(stopped);
+        if (blocked.blocking_box({0,0,4})!=barrier || blocked.blocking_box({0,0,-1}))
+            throw std::runtime_error("restored barrier lost its contact plane");
         blocked.set_collision_groups(1);
         if (blocked.blocking_box({0,0,1})) throw std::runtime_error("ignored barrier still blocks the capsule");
         for (int i=0; i<30; ++i) { blocked.move({0,0,4}); world.step(); }
@@ -313,7 +319,7 @@ int main() {
         for (int tick=0;tick<10;++tick) world.step();
         std::array<DebrisPart,2> parts;
         source.capture(parts);
-        if (parts[0].parent || parts[1].parent!=0 || parts[0].velocity.y>=0 ||
+        if (parts[0].parent || parts[1].parent!=0 || !parts[1].frames || parts[0].velocity.y>=0 ||
             parts[1].half_extent!=link.half_extent || parts[1].pivot==link.pivot)
             throw std::runtime_error("lost debris joint or motion");
         Debris copy(world,parts);
@@ -335,6 +341,12 @@ int main() {
         Debris settled(world, std::array{root});
         for (int tick = 0; tick < 240; ++tick) world.step();
         const auto rest = settled.center(0);
+        std::array<DebrisPart,1> saved;
+        settled.capture(saved);
+        if (!saved[0].sleeping) throw std::runtime_error("lost sleeping state");
+        Debris restored(world,saved);
+        world.step();
+        if (restored.center(0)!=rest) throw std::runtime_error("restored debris woke up");
         settled.add_velocity(0, {2,6,0}, {0,0,3});
         settled.add_velocity(0, {2,0,0});
         for (int tick = 0; tick < 12; ++tick) world.step();

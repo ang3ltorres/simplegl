@@ -24,6 +24,7 @@
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 #include <Jolt/Physics/PhysicsSystem.h>
+#include <Jolt/Physics/StateRecorderImpl.h>
 #include <Jolt/Physics/Constraints/SwingTwistConstraint.h>
 #include <Jolt/Physics/Constraints/SixDOFConstraint.h>
 #include <Jolt/RegisterTypes.h>
@@ -159,13 +160,58 @@ TrainingCourse::TrainingCourse(float floor_y) :
 {
 }
 
+// A rider can inherit motion from a character who already moved later in
+// the original tick. A fresh query alone would lose that support result.
+class WalkingController final : public JPH::CharacterVirtual {
+public:
+    using JPH::CharacterVirtual::CharacterVirtual;
+
+    void restore_support(const CharacterMotion& motion, const std::vector<JPH::BodyID>& bodies)
+    {
+        mGroundState = EGroundState(motion.support);
+        mGroundVelocity = to_jolt(motion.support_velocity);
+        if (motion.platform) mGroundBodyID = bodies.at(*motion.platform);
+        else if (!motion.on_body) mGroundBodyID = JPH::BodyID{};
+
+        // ExtendedUpdate first cancels motion into the preceding tick's
+        // steep contacts. Supply those exact planes, including an empty
+        // list. Jolt 5.7's recorder is internal here. It never reads file
+        // bytes, pointer values or body IDs from the application.
+        if (motion.contacts.empty() && (mGroundState==EGroundState::OnGround ||
+                                        mGroundState==EGroundState::InAir)) return;
+        JPH::StateRecorderImpl state;
+        CharacterBase::SaveState(state);
+        state.Write(GetPosition());
+        state.Write(GetRotation());
+        state.Write(GetLinearVelocity());
+        state.Write(tick_seconds);
+        state.Write(false);
+        state.Write(JPH::uint32(motion.contacts.size()));
+        for (const auto& plane : motion.contacts) {
+            if (!detail::finite(plane.normal) || !detail::finite(plane.surface_normal))
+                throw std::invalid_argument("nonfinite contact plane");
+            JPH::CharacterContact c{};
+            c.mPosition = GetPosition();
+            c.mLinearVelocity = JPH::Vec3::sZero();
+            c.mContactNormal = to_jolt(plane.normal);
+            c.mSurfaceNormal = to_jolt(plane.surface_normal);
+            c.mHadCollision = true;
+            if (plane.obstacle) c.mBodyB = bodies.at(*plane.obstacle);
+            c.SaveState(state);
+        }
+        state.Rewind();
+        RestoreState(state);
+        if (state.IsFailed()) throw std::runtime_error("could not restore character contacts");
+    }
+};
+
 struct Character::State final : JPH::BodyFilter {
     std::uint32_t groups{};
     bool ShouldCollideLocked(const JPH::Body& body) const override {
         return (groups & body.GetUserData()) == 0;
     }
     std::shared_ptr<PhysicsWorld::Impl> world;
-    JPH::Ref<JPH::CharacterVirtual> controller;
+    JPH::Ref<WalkingController> controller;
     CharacterCapsule capsule;
     bool resize(CharacterCapsule dimensions, float tolerance);
     Vec3 spawn, previous, current;
@@ -520,7 +566,7 @@ Character::Character(PhysicsWorld& world, Vec3 spawn, CharacterCapsule capsule) 
     settings.mSupportingVolume = JPH::Plane(JPH::Vec3::sAxisY(), -capsule.radius);
     settings.mMaxSlopeAngle = std::numbers::pi_v<float> / 4.0f;
     settings.mEnhancedInternalEdgeRemoval = true;
-    state_->controller = new JPH::CharacterVirtual(&settings, to_jolt(spawn), JPH::Quat::sIdentity(), 0, &scene.system);
+    state_->controller = new WalkingController(&settings, to_jolt(spawn), JPH::Quat::sIdentity(), 0, &scene.system);
     state_->controller->SetCharacterVsCharacterCollision(&scene.collisions);
     scene.refresh_contacts(*state_);
     scene.collisions.add(*state_);
@@ -626,14 +672,30 @@ void Character::set_external_position(Vec3 feet, std::optional<CharacterCapsule>
 CharacterMotion Character::capture() const
 {
     const auto& actor = *state_;
-    return {actor.spawn, actor.previous, actor.current, from_jolt(actor.controller->GetLinearVelocity()),
-            actor.velocity, actor.capsule, actor.groups, actor.jump, actor.external};
+    const auto& c = *actor.controller;
+    const auto body = c.GetGroundBodyID();
+    CharacterMotion motion{actor.spawn, actor.previous, actor.current, from_jolt(c.GetLinearVelocity()),
+            actor.velocity, actor.capsule, actor.groups, actor.jump, actor.external,
+            CharacterMotion::Support(c.GetGroundState()), from_jolt(c.GetGroundVelocity()),
+            body.IsInvalid() ? std::nullopt : actor.world->box_handle(body), !body.IsInvalid()};
+    if (!actor.external) {
+        const bool steep = motion.support == CharacterMotion::Support::unsupported ||
+                           motion.support == CharacterMotion::Support::slope;
+        for (const auto& p : c.GetActiveContacts()) {
+            if (!p.mHadCollision || p.mWasDiscarded) continue;
+            const auto handle = p.mBodyB.IsInvalid() ? std::nullopt : actor.world->box_handle(p.mBodyB);
+            if (handle || steep)
+                motion.contacts.push_back({from_jolt(p.mContactNormal),from_jolt(p.mSurfaceNormal),handle});
+        }
+    }
+    return motion;
 }
 
 void Character::restore(const CharacterMotion& motion)
 {
     if (!detail::finite(motion.spawn) || !detail::finite(motion.previous) ||
-        !detail::finite(motion.velocity) || !detail::finite(motion.pending))
+        !detail::finite(motion.velocity) || !detail::finite(motion.pending) ||
+        !detail::finite(motion.support_velocity) || motion.support > CharacterMotion::Support::air)
         throw std::invalid_argument("nonfinite character motion");
     set_external_position(motion.position, motion.capsule);
     auto& actor = *state_;
@@ -644,7 +706,10 @@ void Character::restore(const CharacterMotion& motion)
     actor.groups = motion.groups;
     actor.external = motion.external;
     actor.controller->SetLinearVelocity(to_jolt(motion.velocity));
-    if (!actor.external) actor.world->refresh_contacts(actor);
+    if (!actor.external) {
+        actor.world->refresh_contacts(actor);
+        actor.controller->restore_support(motion,actor.world->kinematic);
+    }
 }
 
 PhysicsWorld::PhysicsWorld(const MeshData& map) : PhysicsWorld(map, std::nullopt, nullptr)
@@ -958,15 +1023,33 @@ Debris::Debris(PhysicsWorld& world, std::span<const DebrisPart> parts) : state_(
         settings.mFriction = 0.68f;
         settings.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
         settings.mMassPropertiesOverride.mMass = part.mass;
-        const auto id = bodies.CreateAndAddBody(settings,JPH::EActivation::Activate);
+        const auto activation = part.sleeping ? JPH::EActivation::DontActivate : JPH::EActivation::Activate;
+        const auto id = bodies.CreateAndAddBody(settings,activation);
         if (id.IsInvalid()) throw std::runtime_error("debris body capacity exceeded");
         state.parts.push_back({id,pose,pose});
         if (!part.parent) continue;
 
         JPH::SwingTwistConstraintSettings joint;
-        joint.mPosition1 = joint.mPosition2 = to_jolt(part.pivot);
-        joint.mTwistAxis1 = joint.mTwistAxis2 = basis.GetAxisY();
-        joint.mPlaneAxis1 = joint.mPlaneAxis2 = basis.GetAxisX();
+        if (part.frames) {
+            for (const auto& frame : *part.frames) {
+                const auto t = frame.twist_axis, p = frame.plane_axis;
+                if (!detail::finite(frame.pivot) || !detail::finite(t) || !detail::finite(p) ||
+                    std::abs(dot(t,p))>.001f || std::abs(dot(t,t)-1)>.001f || std::abs(dot(p,p)-1)>.001f)
+                    throw std::invalid_argument("invalid debris joint frame");
+            }
+            const auto& [parent, child] = *part.frames;
+            joint.mSpace = JPH::EConstraintSpace::LocalToBodyCOM;
+            joint.mPosition1 = to_jolt(parent.pivot);
+            joint.mPosition2 = to_jolt(child.pivot);
+            joint.mTwistAxis1 = to_jolt(parent.twist_axis);
+            joint.mTwistAxis2 = to_jolt(child.twist_axis);
+            joint.mPlaneAxis1 = to_jolt(parent.plane_axis);
+            joint.mPlaneAxis2 = to_jolt(child.plane_axis);
+        } else {
+            joint.mPosition1 = joint.mPosition2 = to_jolt(part.pivot);
+            joint.mTwistAxis1 = joint.mTwistAxis2 = basis.GetAxisY();
+            joint.mPlaneAxis1 = joint.mPlaneAxis2 = basis.GetAxisX();
+        }
         joint.mNormalHalfConeAngle = joint.mPlaneHalfConeAngle = part.swing;
         joint.mTwistMinAngle = -part.twist;
         joint.mTwistMaxAngle = part.twist;
@@ -1017,6 +1100,7 @@ void Debris::capture(std::span<DebrisPart> destination) const
         destination[i] = {rigid_matrix(from_jolt(pose.center),pose.rotation),
             from_jolt(shape->GetHalfExtent()), from_jolt(body.GetLinearVelocity()),
             from_jolt(body.GetAngularVelocity()), 1.0f / body.GetMotionProperties()->GetInverseMass()};
+        destination[i].sleeping = !body.IsActive();
     }
     // Only joints need a reverse lookup. Small effects pay no storage or
     // update cost between captures. Express pivots in current world space.
@@ -1029,6 +1113,10 @@ void Debris::capture(std::span<DebrisPart> destination) const
         auto& part = destination[index(child)];
         part.parent = index(link->GetBody1());
         part.pivot = from_jolt(child->GetCenterOfMassTransform()*link->GetLocalSpacePosition2());
+        const auto local = [](const JPH::Mat44& frame) -> DebrisPart::JointFrame {
+            return {from_jolt(frame.GetTranslation()),from_jolt(frame.GetAxisX()),from_jolt(frame.GetAxisZ())};
+        };
+        part.frames = std::array{local(link->GetConstraintToBody1Matrix()),local(link->GetConstraintToBody2Matrix())};
         part.swing = link->GetNormalHalfConeAngle();
         part.twist = link->GetTwistMaxAngle();
     }
