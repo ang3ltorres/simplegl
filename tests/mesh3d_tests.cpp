@@ -217,6 +217,46 @@ void phong_gouraud() {
     std::puts("PASS Gouraud interpolation, Phong specular, packed normals, and transformed normals");
 }
 
+void lighting_changes() {
+    Renderer renderer(options());
+    Renderer3D left(renderer), right(renderer);
+    auto data = triangle(0, {});
+    data.normals.assign(3, Vec3{0,0,1});
+    const auto mesh = left.create_mesh(data);
+    const auto scale = scaling({.4f,.4f,1});
+    const auto a = translation({-.5f,0,0}) * scale;
+    const auto b = translation({ .5f,0,0}) * scale;
+    const PhongLighting flat{.ambient=1, .diffuse=0, .specular=0};
+    const DistanceFog fog{blue, 2, 3};
+    const Vec3 far_eye{0,0,6};
+    std::vector<Color> image(64*64);
+    const auto check = [&](Color first, Color second) {
+        renderer.read_pixels(image);
+        color_is(pixel(image,16,32), first, "left light, fog and program");
+        color_is(pixel(image,48,32), second, "right light, fog and program");
+        renderer.end();
+    };
+
+    // The same device can host two sets of shaders. Switching back to a
+    // previous program must retain its uniforms, including disabled fog.
+    for (int i=0; i<2; ++i) {
+        renderer.begin();
+        left.draw_lit(mesh, a, {}, far_eye, flat, red, false, fog);
+        right.draw_lit(mesh, b, {}, far_eye, flat, red);
+        check(blue, red);
+    }
+    renderer.begin();
+    left.draw_lit(mesh, a, {}, {0,0,1}, flat, red, false, fog);
+    left.draw_lit(mesh, b, {}, far_eye, flat, red, false, fog);
+    check(red, blue);
+    renderer.begin();
+    left.draw_lit(mesh, a, {}, far_eye, flat, red);
+    auto dim = flat;
+    dim.ambient = .5f;
+    left.draw_lit(mesh, b, {}, far_eye, dim, red);
+    check(red, {128,0,0,255});
+}
+
 void animated_triangle() {
     Renderer renderer(options());
     Renderer3D scene(renderer);
@@ -805,6 +845,7 @@ int main() {
         height_field();
         math_and_loader();
         phong_gouraud();
+        lighting_changes();
         animated_triangle();
         lit_instances();
         glass_material();

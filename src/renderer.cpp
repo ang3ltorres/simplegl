@@ -208,6 +208,7 @@ struct Device {
     bool depth_enabled{};
     bool pipeline_3d{};
     Blend mesh_blend{Blend::opaque};
+    GLuint mesh_program{};
     bool depth_writable() const noexcept { return pipeline_3d && mesh_blend == Blend::opaque; }
     bool culling{};
     bool clockwise{};
@@ -595,6 +596,7 @@ void RenderAccess::prepare_3d(const std::shared_ptr<Device>& device, bool visibl
     device->make_current();
     device->flush_current(); // Preserve earlier 2D draws before switching pipelines.
     if (!device->pipeline_3d) {
+        device->mesh_program = 0; // A sprite pass or a new frame may have replaced it.
         const auto size = device->target_size();
         glViewport(0, 0, size.width, size.height);
         glDisable(GL_SCISSOR_TEST);
@@ -613,6 +615,11 @@ void RenderAccess::prepare_3d(const std::shared_ptr<Device>& device, bool visibl
         glFrontFace(mirrored ? GL_CW : GL_CCW);
         device->clockwise = mirrored;
     }
+}
+void RenderAccess::use_mesh_program(const std::shared_ptr<Device>& device, unsigned int program) {
+    if (device->mesh_program == program) return;
+    glUseProgram(program);
+    device->mesh_program = program;
 }
 void RenderAccess::set_mesh_blend(const std::shared_ptr<Device>& device, Blend blend) {
     if (blend == Blend::opaque) {

@@ -374,11 +374,22 @@ void bake_pose(MeshData& mesh, std::span<const Mat4> palette) {
 
 namespace detail {
 struct Renderer3DState {
+    // Uniforms survive other draws and program switches. Keep one snapshot
+    // per linked shader, including the variants for skins and terrain.
+    struct Lighting {
+        Vec3 eye;
+        PhongLighting light;
+        std::optional<DistanceFog> fog;
+        bool operator==(const Lighting&) const = default;
+    };
     struct LitProgram {
         GLuint id{};
         GLint texture_offset{}, dissolve{}, mvp{}, model{}, normal{}, tint{}, eye{}, direction{}, color{}, phong{}, textured{}, cutoff{};
         GLint overlay_image{}, overlay_uv{}, overlay_color{};
         GLint fog_range{}, fog_color{}, bones{}, poses{}, stride{}, influences{};
+        std::optional<Lighting> lighting;
+        Vec2 last_offset{};
+        float last_dissolve{};
     };
     std::shared_ptr<Device> device;
     GLuint program{};
@@ -845,7 +856,7 @@ void Renderer3D::draw(const Mesh3D& mesh, const Mat4& mvp, Color tint, bool cull
         throw std::invalid_argument("invalid 3D blend mode");
     state_->submit(mesh.state_.get(), mvp, cull_back_faces, false,
                    state_->textured_uniform, state_->cutoff_uniform, [](const auto&) { return true; }, [&] {
-        glUseProgram(state_->program);
+        detail::RenderAccess::use_mesh_program(state_->device, state_->program);
         glUniformMatrix4fv(state_->mvp_uniform, 1, GL_FALSE, mvp.values.data());
         glUniform4f(state_->tint_uniform, tint.r * channel, tint.g * channel, tint.b * channel,
                     blend == Blend::opaque ? -1.f : tint.a * channel);
@@ -873,7 +884,7 @@ void Renderer3D::draw_instances(const Mesh3D& mesh, std::span<const UnlitInstanc
         if (!count) return;
         detail::RenderAccess::prepare_3d(state_->device, true, cull_back_faces, false, blend);
         if (!state_->unlit_copies) state_->init_unlit_copies();
-        glUseProgram(state_->unlit_copies);
+        detail::RenderAccess::use_mesh_program(state_->device, state_->unlit_copies);
         glUniform4fv(state_->unlit_poses, static_cast<GLsizei>(count*stride), stream.data());
         detail::draw_ranges(data, std::span(&data->single, 1), state_->unlit_textured, state_->unlit_cutoff,
                             [](const auto&) { return true; }, static_cast<GLsizei>(count), blend);
@@ -918,8 +929,11 @@ static Vec3 checked_light(Vec3 eye, const PhongLighting& light, const std::optio
     return direction;
 }
 
-static void upload_light(const detail::Renderer3DState::LitProgram& lit, Vec3 eye, const PhongLighting& light,
+static void upload_light(detail::Renderer3DState::LitProgram& lit, Vec3 eye, const PhongLighting& light,
                          Vec3 direction, const std::optional<DistanceFog>& fog) {
+    const detail::Renderer3DState::Lighting next{eye, light, fog};
+    if (lit.lighting == next) return;
+    lit.lighting = next;
     glUniform3f(lit.eye, eye.x, eye.y, eye.z);
     glUniform3f(lit.direction, direction.x, direction.y, direction.z);
     upload_color(lit.color, light.light_color);
@@ -942,7 +956,7 @@ void Renderer3D::draw_lit(const Mesh3D& mesh, const Mat4& model, const Mat4& vie
     const Mat4 mvp = view_projection * model;
     if (palette.size() < mesh.state_->required_joints || palette.size() > max_skin_joints ||
         (mesh.state_->influences == 0) != palette.empty()) throw std::invalid_argument("palette does not match mesh");
-    const auto& lit = overlay ? (palette.empty() ? state_->projected : state_->animated_projected) :
+    auto& lit = overlay ? (palette.empty() ? state_->projected : state_->animated_projected) :
                                 (palette.empty() ? state_->regular : state_->animated);
     const Rect* bounds = nullptr;
     if (overlay) {
@@ -954,10 +968,12 @@ void Renderer3D::draw_lit(const Mesh3D& mesh, const Mat4& model, const Mat4& vie
             !valid(overlay->area) || (overlay->draw_bounds && !valid(*overlay->draw_bounds)))
             throw std::invalid_argument("planar overlay requires a mask from this renderer and a finite positive area");
         if (palette.empty() && overlay->draw_bounds) bounds = &*overlay->draw_bounds;
-        if (!lit.id) {
-            detail::RenderAccess::make_current(state_->device);
-            state_->init_lit(!palette.empty(), false, true);
-        }
+    }
+    // A second Renderer3D on this device can draw a mesh it did not
+    // upload. Its own shader may still need linking, even without a mask.
+    if (!lit.id) {
+        detail::RenderAccess::make_current(state_->device);
+        state_->init_lit(!palette.empty(), false, overlay != nullptr);
     }
     const auto in_bounds = [&](const Frustum::Box& box) {
         if (!bounds) return true;
@@ -972,7 +988,7 @@ void Renderer3D::draw_lit(const Mesh3D& mesh, const Mat4& model, const Mat4& vie
         return overlaps(0, bounds->x, bounds->width) && overlaps(2, bounds->y, bounds->height);
     };
     state_->submit(mesh.state_.get(), mvp, cull_back_faces, normal.mirrored, lit.textured, lit.cutoff, in_bounds, [&] {
-        glUseProgram(lit.id);
+        detail::RenderAccess::use_mesh_program(state_->device, lit.id);
         if (overlay) {
             const auto& r = overlay->area;
             const auto c = overlay->color;
@@ -983,8 +999,16 @@ void Renderer3D::draw_lit(const Mesh3D& mesh, const Mat4& model, const Mat4& vie
             glUniform4f(lit.overlay_uv, (eye.x-r.x)/r.width, (eye.z-r.y)/r.height, 1/r.width, 1/r.height);
             glUniform4f(lit.overlay_color, c.r*channel, c.g*channel, c.b*channel, c.a*channel);
         }
-        glUniform1f(lit.dissolve, dissolve);
-        glUniform2f(lit.texture_offset, texture_offset.x, texture_offset.y);
+        // Both uniforms start at zero on link. An ordinary opaque model
+        // only needs an update after a fade or a scrolling surface.
+        if (lit.last_dissolve != dissolve) {
+            glUniform1f(lit.dissolve, dissolve);
+            lit.last_dissolve = dissolve;
+        }
+        if (lit.last_offset != texture_offset) {
+            glUniform2f(lit.texture_offset, texture_offset.x, texture_offset.y);
+            lit.last_offset = texture_offset;
+        }
         if (!palette.empty()) {
             glUniform1i(lit.influences, mesh.state_->influences);
             glUniformMatrix4fv(lit.bones, static_cast<GLsizei>(palette.size()), GL_FALSE, palette[0].values.data());
@@ -1048,7 +1072,7 @@ void Renderer3D::draw_lit_instances(const Mesh3D& mesh, std::span<const LitInsta
         detail::RenderAccess::prepare_3d(state_->device, true, cull_back_faces, mirrored, Blend::opaque);
         if (!started) {
             state_->init_lit(joints != 0, true);
-            glUseProgram(lit.id);
+            detail::RenderAccess::use_mesh_program(state_->device, lit.id);
             glUniform1i(lit.stride, static_cast<GLint>(stride));
             if (joints) glUniform1i(lit.influences, data->influences);
             upload_light(lit, eye, light, direction, fog);

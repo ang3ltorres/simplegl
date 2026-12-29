@@ -97,6 +97,7 @@ struct PhongLighting {
     float diffuse{0.85f};
     float specular{0.55f};
     float shininess{16.0f};
+    bool operator==(const PhongLighting&) const = default;
 };
 
 // Project a mask8 texture onto world XZ. The first row is at area.y (Z).
@@ -116,6 +117,7 @@ struct DistanceFog {
     Color color{};
     float start_distance{};
     float end_distance{};
+    bool operator==(const DistanceFog&) const = default;
 };
 
 namespace detail { struct Mesh3DState; struct Renderer3DState; struct MeshTextureCache; }
