@@ -198,7 +198,7 @@ public:
     // Copies retain submission order, including back-to-front alpha effects.
     void draw_instances(const Mesh3D& mesh, std::span<const UnlitInstance> instances,
                         bool cull_back_faces = false, Blend blend = Blend::opaque);
-    // Requires uploaded normals and an invertible affine model transform.
+    // Requires normals, an invertible affine model and affine skin matrices.
     // texture_offset scrolls normalized UVs without changing the mesh.
     // Ordered screen-door fade from solid (0) to fully dissolved (1).
     void draw_lit(const Mesh3D& mesh, const Mat4& model, const Mat4& view_projection,

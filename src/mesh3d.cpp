@@ -65,8 +65,11 @@ uniform vec4 poses[POSE_VECTORS];
 uniform int stride;
 flat out highp vec4 tint;
 flat out mediump float dissolve;
-mat4 matrix_at(int index) {
-    return mat4(poses[index], poses[index+1], poses[index+2], poses[index+3]);
+// Three columns store the basis. The three unused W components carry
+// translation, so a bone needs only three vertex uniform vectors.
+mat4 affine_at(int index) {
+    vec4 x = poses[index], y = poses[index+1], z = poses[index+2];
+    return mat4(vec4(x.xyz, 0.0), vec4(y.xyz, 0.0), vec4(z.xyz, 0.0), vec4(x.w, y.w, z.w, 1.0));
 }
 #else
 uniform mat4 mvp;
@@ -87,12 +90,13 @@ out mediump vec3 vertex_color;
 void main() {
 #ifdef INSTANCED
     int base = gl_InstanceID * stride;
-    mat4 mvp = matrix_at(base);
-    mat4 model = matrix_at(base+4);
-    mat3 normal_transform = mat3(poses[base+8].xyz, poses[base+9].xyz, poses[base+10].xyz);
-    tint = poses[base+11];
-    vec2 texture_offset = poses[base+12].xy;
-    dissolve = poses[base+12].z;
+    mat4 mvp = mat4(poses[base], poses[base+1], poses[base+2], poses[base+3]);
+    mat4 model = affine_at(base+4);
+    vec4 nx = poses[base+7], ny = poses[base+8], nz = poses[base+9];
+    mat3 normal_transform = mat3(nx.xyz, ny.xyz, nz.xyz);
+    vec2 texture_offset = vec2(nx.w, ny.w);
+    dissolve = nz.w;
+    tint = poses[base+10];
 #endif
     uv = texcoord + texture_offset;
     opacity = tint.w == 1.0 ? 1.0 : color.a;
@@ -100,7 +104,7 @@ void main() {
     vec3 n = normal;
 #ifdef SKINNED
 #ifdef INSTANCED
-#define BONE(i) matrix_at(base + 13 + 4 * int(i))
+#define BONE(i) affine_at(base + 11 + 3 * int(i))
 #else
 #define BONE(i) bones[i]
 #endif
@@ -994,6 +998,17 @@ void Renderer3D::draw_lit(const Mesh3D& mesh, const Mat4& model, const Mat4& vie
     }, palette);
 }
 
+// Match affine_at() in the vertex shader. Keep the MVP projective, but
+// omit the constant bottom row of each model and skeletal transform.
+static float* pack_affine(float* out, const Mat4& transform) {
+    const auto& m = transform.values;
+    for (unsigned column = 0; column < 3; ++column) {
+        out = std::copy_n(m.data() + 4*column, 3, out);
+        *out++ = m[12+column];
+    }
+    return out;
+}
+
 void Renderer3D::draw_lit_instances(const Mesh3D& mesh, std::span<const LitInstance> instances,
                                     const Mat4& view_projection, Vec3 eye, const PhongLighting& light,
                                     bool cull_back_faces, const std::optional<DistanceFog>& fog,
@@ -1019,7 +1034,7 @@ void Renderer3D::draw_lit_instances(const Mesh3D& mesh, std::span<const LitInsta
 
     // Match the shader's vec4 layout. Pack only visible poses and keep the
     // stream bounded even for a large formation or a 48-joint skeleton.
-    const std::size_t stride = 13 + 4*joints;
+    const std::size_t stride = 11 + 3*joints;
     const auto capacity = state_->batch_vectors(joints != 0) / stride;
     if (!state_->pose_stream)
         state_->pose_stream = std::make_unique_for_overwrite<float[]>(4*state_->pose_vectors);
@@ -1056,20 +1071,18 @@ void Renderer3D::draw_lit_instances(const Mesh3D& mesh, std::span<const LitInsta
         mirrored = normal.mirrored;
         auto* out = stream + 4*stride*count++;
         out = std::copy_n(mvp.values.data(), 16, out);
-        out = std::copy_n(model.values.data(), 16, out);
+        out = pack_affine(out, model);
+        // Fill the spare W components of the normal transform.
+        const float params[]{uv.x, uv.y, dissolve};
         for (unsigned column = 0; column < 3; ++column) {
             out = std::copy_n(normal.matrix.data() + 3*column, 3, out);
-            *out++ = 0;
+            *out++ = params[column];
         }
         *out++ = tint.r * channel;
         *out++ = tint.g * channel;
         *out++ = tint.b * channel;
         *out++ = static_cast<float>(data->tint_mask);
-        *out++ = uv.x;
-        *out++ = uv.y;
-        *out++ = dissolve;
-        *out++ = 0;
-        for (const auto& joint : palette) out = std::copy_n(joint.values.data(), 16, out);
+        for (const auto& joint : palette) out = pack_affine(out, joint);
     }
     flush();
 }

@@ -387,11 +387,11 @@ void lit_instances() {
            renderer.stats().triangles==100, "bounded instance stream retains every copy");
     renderer.end();
 
-    // Even the largest stream splits thirteen 48-joint poses. Read the
+    // Even the largest stream splits fourteen 48-joint poses. Read the
     // final joint of the last copy to catch offsets across the split.
     data.skin.assign(3, SkinVertex{{max_skin_joints-1}, {1}});
     const auto last_joint = scene.create_mesh(data);
-    std::array<LitInstance,13> actors{};
+    std::array<LitInstance,14> actors{};
     std::vector<Mat4> bones(actors.size()*max_skin_joints);
     for (std::size_t i=0; i<actors.size(); ++i) {
         actors[i] = {small, red};
@@ -703,6 +703,21 @@ void textured_cutout() {
     scene.draw_lit(belt, {}, {}, {0,0,1}, flat);
     renderer.read_pixels(image);
     color_is(pixel(image, 16, 16), red, "offset resets on next draw");
+    renderer.end();
+
+    // Both UV components travel in the fourth lanes of normal columns.
+    // Exercise distinct offsets within one batch, with non-uniform scaling.
+    const Mat4 narrow = scaling({.5f,.75f,1});
+    const std::array<LitInstance,2> strips{{
+        {translation({-.5f,0,0}) * narrow, {}, {.5f,0}},
+        {translation({ .5f,0,0}) * narrow, {}, {0,.5f}}
+    }};
+    renderer.begin();
+    scene.draw_lit_instances(belt, strips, {}, {0,0,1}, flat);
+    renderer.read_pixels(image);
+    color_is(pixel(image,8,16), {0,255,0,255}, "horizontal UV phase in a batch");
+    color_is(pixel(image,40,16), blue, "vertical UV phase in a batch");
+    expect(renderer.stats().draw_calls==1, "independent offsets share a batch");
     renderer.end();
 
     // Lay the checker on the ground, then project a second texture in
