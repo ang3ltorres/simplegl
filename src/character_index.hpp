@@ -82,6 +82,8 @@ public:
         entries.emplace_back();
     }
 
+    const JPH::AABox& bounds(std::size_t slot) const { return entries[slot].box; }
+
     void update(std::size_t slot, const JPH::AABox& bounds) {
         replace(slot, Entry(bounds));
     }

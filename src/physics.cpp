@@ -11,6 +11,7 @@
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Character/CharacterVirtual.h>
+#include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/BroadPhase/BroadPhaseLayerInterfaceTable.h>
 #include <Jolt/Physics/Collision/BroadPhase/ObjectVsBroadPhaseLayerFilterTable.h>
 #include <Jolt/Physics/Collision/CastResult.h>
@@ -44,6 +45,7 @@ namespace {
 
 constexpr JPH::ObjectLayer terrain_layer = 0;
 constexpr JPH::ObjectLayer moving_layer = 1;
+constexpr JPH::BroadPhaseLayer moving_bodies{1};
 constexpr JPH::ObjectLayer no_ray_layer = 2;
 constexpr JPH::ObjectLayer debris_layer = 3;
 constexpr JPH::ObjectLayer spring_layer = 4;
@@ -217,6 +219,7 @@ struct Character::State final : JPH::BodyFilter {
     Vec3 velocity{};
     bool jump{};
     bool external{};
+    bool resting{};
     std::size_t slot{};
 };
 
@@ -323,7 +326,7 @@ struct PhysicsWorld::Impl
     };
     std::array<CachedCapsule, 8> capsules{};
     std::size_t next_capsule{};
-    JPH::BodyID lift;
+    JPH::BodyID terrain_id, lift;
     JPH::CharacterVirtual::ExtendedUpdateSettings movement;
     Vec3 lift_bottom;
     float respawn_y{};
@@ -373,8 +376,8 @@ struct PhysicsWorld::Impl
         lift_bottom(course ? course->lift_bottom : Vec3{}), previous_lift(lift_bottom), current_lift(lift_bottom), slots(capacity)
     {
         broad_layers.MapObjectToBroadPhaseLayer(terrain_layer, JPH::BroadPhaseLayer(0));
-        broad_layers.MapObjectToBroadPhaseLayer(moving_layer, JPH::BroadPhaseLayer(1));
-        broad_layers.MapObjectToBroadPhaseLayer(no_ray_layer, JPH::BroadPhaseLayer(1));
+        broad_layers.MapObjectToBroadPhaseLayer(moving_layer, moving_bodies);
+        broad_layers.MapObjectToBroadPhaseLayer(no_ray_layer, moving_bodies);
         broad_layers.MapObjectToBroadPhaseLayer(debris_layer, JPH::BroadPhaseLayer(2));
         broad_layers.MapObjectToBroadPhaseLayer(spring_layer, JPH::BroadPhaseLayer(3));
         collision_pairs.EnableCollision(debris_layer, terrain_layer);
@@ -387,7 +390,7 @@ struct PhysicsWorld::Impl
         const auto terrain = map_shape(map);
         const float floor = course ? feet.y : std::min(feet.y, terrain->GetLocalBounds().mMin.GetY());
         respawn_y = floor - 5.0f;
-        add_body(terrain, {}, JPH::EMotionType::Static, terrain_layer);
+        terrain_id = add_body(terrain, {}, JPH::EMotionType::Static, terrain_layer);
         if (course) {
             add_body(ramp_shape(*course), {}, JPH::EMotionType::Static, terrain_layer);
             const JPH::ShapeRefC lift_shape = new JPH::BoxShape(to_jolt(course->lift_half_extent), 0.0f);
@@ -430,6 +433,7 @@ struct PhysicsWorld::Impl
 
     void refresh_contacts(Character::State& actor)
     {
+        actor.resting = false;
         actor.controller->RefreshContacts(system.GetDefaultBroadPhaseLayerFilter(moving_layer),
             system.GetDefaultLayerFilter(moving_layer), actor, {}, scratch);
     }
@@ -445,15 +449,33 @@ struct PhysicsWorld::Impl
         collisions.refresh(actor);
     }
 
+    // Terrain never moves. Once a zero-input step has exactly repeated its
+    // result there, only a nearby body or another character can disturb it.
+    // Include predictive contacts and the entire stick-to-floor probe.
+    bool undisturbed(const Character::State& actor) const
+    {
+        auto bounds = collisions.index.bounds(actor.slot);
+        bounds.ExpandBy(JPH::Vec3::sReplicate(0.5f));
+        bool occupied = false;
+        collisions.index.overlaps(bounds, [&](std::size_t slot) { occupied |= slot != actor.slot; });
+        if (occupied) return false;
+        JPH::AnyHitCollisionCollector<JPH::CollideShapeBodyCollector> bodies;
+        system.GetBroadPhaseQuery().CollideAABox(bounds, bodies, JPH::SpecifiedBroadPhaseLayerFilter(moving_bodies));
+        return !bodies.HadHit();
+    }
+
     void advance(Character::State& actor)
     {
         if (actor.external) return;
         auto* character = actor.controller.GetPtr();
         actor.previous = actor.current;
+        const bool idle = !actor.jump && actor.velocity == Vec3{};
+        if (idle && actor.resting && undisturbed(actor)) return;
+        const auto old_velocity = character->GetLinearVelocity();
         // Use ground velocity at the rider's position, including platform rotation.
         character->UpdateGroundVelocity();
         const auto ground_velocity = character->GetGroundVelocity();
-        const float vertical_speed = character->GetLinearVelocity().GetY();
+        const float vertical_speed = old_velocity.GetY();
         const bool grounded = character->GetGroundState() == JPH::CharacterVirtual::EGroundState::OnGround &&
             vertical_speed - ground_velocity.GetY() < 0.1f;
         auto inherited = grounded ? ground_velocity : JPH::Vec3(0, vertical_speed, 0);
@@ -466,6 +488,12 @@ struct PhysicsWorld::Impl
         actor.velocity = {};
         actor.jump = false;
         actor.current = from_jolt(character->GetPosition());
+        // Reject contacts with moving support even if it has just stopped.
+        // Keep the character indexed and visible to subsequent movers.
+        actor.resting = idle && grounded && actor.previous == actor.current &&
+            old_velocity == character->GetLinearVelocity() && character->GetGroundBodyID() == terrain_id &&
+            character->GetGroundState() == JPH::CharacterVirtual::EGroundState::OnGround &&
+            std::ranges::all_of(character->GetActiveContacts(), [&](const auto& hit) { return hit.mBodyB == terrain_id; });
         if (actor.current.y < respawn_y) reset_character(actor);
         else collisions.refresh(actor);
     }
@@ -563,6 +591,7 @@ bool Character::State::resize(CharacterCapsule dimensions, float tolerance)
                               system.GetDefaultLayerFilter(moving_layer), *this, {}, world->scratch)) return false;
     controller->SetSupportingVolume(JPH::Plane(JPH::Vec3::sAxisY(), -dimensions.radius));
     capsule = dimensions;
+    resting = false;
     world->collisions.refresh(*this);
     return true;
 }
@@ -623,6 +652,7 @@ void Character::set_external_position(Vec3 feet, std::optional<CharacterCapsule>
     if (!detail::finite(feet)) throw std::invalid_argument("character position must be finite");
     if (capsule) state_->resize(*capsule, std::numeric_limits<float>::max());
     state_->external = true;
+    state_->resting = false;
     state_->previous = state_->current = feet;
     state_->controller->SetPosition(to_jolt(feet));
     state_->controller->SetLinearVelocity(JPH::Vec3::sZero());

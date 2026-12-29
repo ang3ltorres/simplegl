@@ -250,6 +250,41 @@ int main() {
     if (other.capsule() != small || std::abs(other.feet().y - feet.y) > 0.01f)
         throw std::runtime_error("shared shape changed during resize");
 
+    // Idle capsules must still notice bodies entering their neighbourhood.
+    // Use a body excluded from ray casts to exercise both moving object layers.
+    {
+        PhysicsWorld scene(floor);
+        Character sentry(scene, {0,.1f,0});
+        const auto settle = [&] {
+            for (int i=0; i<90; ++i) {
+                sentry.move({});
+                scene.step();
+            }
+        };
+        settle();
+        const auto rest = sentry.capture();
+        const auto wall = scene.add_kinematic_box({4,1,0},{.4f,1,1},false);
+        scene.step();
+        scene.set_kinematic_pose(wall, {.5f,1,0}, 0);
+        scene.step();
+        if (sentry.feet().x >= -.001f) throw std::runtime_error("idle character ignored a moving wall");
+        scene.remove_kinematic_box(wall);
+        sentry.restore(rest);
+        Character remote(scene, {3,0,1});
+        remote.set_external_position({3,0,1});
+        settle();
+        remote.set_external_position({-.4f,0,0});
+        scene.step();
+        if (sentry.feet().x <= .001f) throw std::runtime_error("idle character ignored a remote neighbour");
+        remote.set_external_position({3,0,1});
+        sentry.respawn({0,0,0});
+        settle();
+        sentry.move({1,0,0},true);
+        scene.step();
+        if (sentry.feet().x <= 0 || sentry.feet().y <= rest.position.y)
+            throw std::runtime_error("idle character dropped the first jump or movement command");
+    }
+
     // A remote actor moves without integration. Reposition and resize it,
     // then destroy a different entry to exercise cached bounds and ordering.
     {

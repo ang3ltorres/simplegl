@@ -20,6 +20,9 @@ loading with fastgltf.
 The core's optional physics support provides a Jolt-based capsule controller,
 static mesh collision, and a moving lift through `<simplegl/physics.hpp>`.
 Kinematic boxes accept full rigid transforms for tilting platforms.
+An idle capsule that exactly repeats a step on static terrain can reuse
+its contacts until motion, a jump, a change of shape, or a nearby body
+requires another solve. It stays in collision queries while resting.
 `Character::blocking_box(direction)` returns the handle of the kinematic
 box that most directly blocked the capsule in the last contact update.
 It reads existing contacts, including compound shapes and barriers hidden
