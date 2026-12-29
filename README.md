@@ -274,6 +274,15 @@ to `world.set_kinematic_boxes(handle, parts)` between ticks. Each part uses
 a rigid local pose and positive half extents. The object keeps one stable
 handle for ray hits, exclusions, motion and removal as its shape changes.
 
+To checkpoint a scene between steps, capture each character and spring with
+`.capture()` and apply `.restore(motion)` to its replacement. Rebuild the static
+scene first. Kinematic boxes can be recreated in any order. Pass a table from
+new index to saved handle plus the original `kinematic_count()` to
+`restore_kinematic_handles` before restoring characters. This preserves gaps
+and ray exclusions. `Debris::capture` fills a span of `DebrisPart` descriptions
+for a fresh debris effect with the current poses, pivots and velocities.
+Contact caches and joint reference frames are rebuilt on load.
+
 For selective passage, assign a bit mask with `character.set_collision_groups(mask)`.
 The optional fourth argument to `add_kinematic_box` lists the groups allowed
 through the obstacle. Any shared bit grants access. Both masks default to zero.

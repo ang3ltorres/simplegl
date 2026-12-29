@@ -37,6 +37,21 @@ struct CharacterCapsule {
     friend constexpr bool operator==(CharacterCapsule, CharacterCapsule) = default;
 };
 
+// Capture between ticks. Movement already queued by the application is
+// separate from the current velocity (including platform motion and jumps).
+struct CharacterMotion {
+    Vec3 spawn, previous, position, velocity, pending;
+    CharacterCapsule capsule;
+    std::uint32_t groups{};
+    bool jump{}, external{};
+};
+
+struct RigidMotion {
+    Mat4 pose;
+    Vec3 velocity, spin;
+    bool active{};
+};
+
 // The pose is relative to the kinematic body's origin and has no scaling.
 struct ColliderBox {
     Mat4 pose;
@@ -65,6 +80,9 @@ public:
     Debris& operator=(const Debris&) = delete;
     // Last simulated center, independent of render interpolation.
     [[nodiscard]] Vec3 center(std::size_t part) const;
+    // Current shapes, joints and velocities. The returned descriptions can
+    // construct another Debris in the same pose, with no references to Jolt.
+    void capture(std::span<DebrisPart> destination) const;
     // Add world-space motion (units/s, radians/s), waking sleeping pieces.
     void add_velocity(std::size_t part, Vec3 linear, Vec3 angular = {});
     [[nodiscard]] Mat4 transform(std::size_t part, float interpolation = 1) const;
@@ -86,6 +104,8 @@ public:
     void apply_impulse(Vec3 impulse, Vec3 point = {});
     [[nodiscard]] Mat4 transform(float interpolation = 1) const;
     [[nodiscard]] bool active() const;
+    [[nodiscard]] RigidMotion capture() const;
+    void restore(const RigidMotion& motion);
 
 private:
     struct State;
@@ -117,6 +137,8 @@ public:
     // until move() or respawn() returns control to the simulation.
     // An optional replacement capsule is applied without a local clearance test.
     void set_external_position(Vec3 feet, std::optional<CharacterCapsule> capsule = std::nullopt);
+    [[nodiscard]] CharacterMotion capture() const;
+    void restore(const CharacterMotion& motion);
 
 private:
     friend class PhysicsWorld;
@@ -165,6 +187,12 @@ public:
     // handle, world pose, motion and ray filter. Supply at least one box.
     void set_kinematic_boxes(std::size_t index, std::span<const ColliderBox> parts);
     void set_kinematic_pose(std::size_t index, Vec3 center, float yaw);
+    void set_kinematic_pose(std::size_t index, const Mat4& pose);
+    [[nodiscard]] Mat4 kinematic_pose(std::size_t index) const;
+    [[nodiscard]] std::size_t kinematic_count() const noexcept;
+    // After reconstructing colliders, assign the saved public handles in one
+    // batch. Removed bodies leave holes. No Jolt body IDs cross this boundary.
+    void restore_kinematic_handles(std::span<const std::size_t> handles, std::size_t count);
     // Move over the next physics tick so riders inherit translation and rotation.
     void move_kinematic_box(std::size_t index, Vec3 center, float yaw);
     // Full rigid transform for moving platforms that pitch and roll.

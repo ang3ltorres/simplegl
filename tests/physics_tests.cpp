@@ -11,6 +11,67 @@ int main() {
     // Terrain and rigid transforms must also link with the 3D renderer disabled.
     const MeshData floor = HeightField({-5,0,-5}, 2, 2, 10, {0,0,0,0}).mesh();
     PhysicsWorld world(floor);
+    // Recreate only the live colliders, in a different order. Existing
+    // exclusions and subsequent additions must keep the historical handles.
+    {
+        PhysicsWorld scene(floor);
+        const auto first = scene.add_kinematic_box({2,1,0}, {.4f,.4f,.4f});
+        (void)scene.add_kinematic_box({-2,1,0}, {.4f,.4f,.4f});
+        const auto tilted = translation({2,1,0}) * rotation_x(.15f);
+        scene.set_kinematic_pose(first,tilted);
+        const std::array<std::size_t,2> duplicate{4,4};
+        try {
+            scene.restore_kinematic_handles(duplicate,5);
+            throw std::runtime_error("accepted duplicate handles");
+        } catch (const std::invalid_argument&) {}
+        if (scene.kinematic_count()!=2) throw std::runtime_error("failed remap changed handles");
+        std::optional<std::size_t> hit;
+        if (!scene.cast_ray({2,3,0},{0,-2,0},&hit) || hit!=first)
+            throw std::runtime_error("failed remap changed ray results");
+        const std::array<std::size_t,2> ids{4,1};
+        scene.restore_kinematic_handles(ids,7);
+        if (!scene.cast_ray({2,3,0},{0,-2,0},&hit) || hit!=4 ||
+            scene.cast_ray({2,3,0},{0,-2,0},nullptr,ids) ||
+            scene.add_kinematic_box({0,1,3}, {.4f,.4f,.4f})!=7)
+            throw std::runtime_error("lost historical handles or holes");
+        const auto pose = scene.kinematic_pose(4);
+        for (unsigned i=0;i<16;++i)
+            if (std::abs(pose.values[i]-tilted.values[i])>1e-5f)
+                throw std::runtime_error("lost kinematic rotation");
+    }
+    {
+        PhysicsWorld copy(floor);
+        Character original(world, {0,0,0}), restored(copy, {2,0,1});
+        original.set_collision_groups(19);
+        original.move({2,0,0},true);
+        restored.restore(original.capture());
+        for (unsigned i=0;i<25;++i) {
+            world.step();
+            copy.step();
+            if (i==7) {
+                if (original.feet().y<=.1f) throw std::runtime_error("jump test never left floor");
+                restored.respawn({1,0,1});
+                restored.restore(original.capture());
+            }
+            if (original.feet()!=restored.feet() || original.feet(0)!=restored.feet(0) ||
+                restored.capture().groups!=19) throw std::runtime_error("lost jump or motion");
+        }
+        original.set_external_position({1,2,1});
+        restored.restore(original.capture());
+        copy.step();
+        if (restored.feet()!=original.feet()) throw std::runtime_error("external control lost");
+        SpringBody a(world,{1,.7f,2},100,3,.54f), b(copy,{1,.7f,2},100,3,.54f);
+        const auto rest = b.capture();
+        a.apply_impulse({0,0,250},{0,1,0});
+        world.step();
+        b.restore(a.capture());
+        if (!b.active() || b.capture().velocity!=a.capture().velocity ||
+            b.capture().spin!=a.capture().spin || b.transform().values[14]!=a.transform().values[14])
+            throw std::runtime_error("spring momentum lost");
+        b.restore(rest);
+        if (b.active()) throw std::runtime_error("resting spring activated");
+    }
+
     // Movement groups are independent of ray visibility. A change in
     // access while touching the barrier must take effect on the next step.
     {
@@ -247,6 +308,19 @@ int main() {
     link.parent = 0;
     link.pivot = {0,2.25f,0};
     link.spin = {1,0,3};
+    {
+        Debris source(world, std::array{root,link});
+        for (int tick=0;tick<10;++tick) world.step();
+        std::array<DebrisPart,2> parts;
+        source.capture(parts);
+        if (parts[0].parent || parts[1].parent!=0 || parts[0].velocity.y>=0 ||
+            parts[1].half_extent!=link.half_extent || parts[1].pivot==link.pivot)
+            throw std::runtime_error("lost debris joint or motion");
+        Debris copy(world,parts);
+        if (source.center(1)!=copy.center(1)) throw std::runtime_error("lost debris pose");
+        world.step();
+        if (copy.center(1).y>=parts[1].pose.values[13]) throw std::runtime_error("lost falling motion");
+    }
     for (int repeat = 0; repeat < 20; ++repeat) {
         Debris parts(world, std::array{root,link});
         if (world.cast_ray({0,3,0}, {0,-2,0})) throw std::runtime_error("ray hit visual debris");

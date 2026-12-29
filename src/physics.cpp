@@ -623,6 +623,30 @@ void Character::set_external_position(Vec3 feet, std::optional<CharacterCapsule>
     state_->world->collisions.refresh(*state_);
 }
 
+CharacterMotion Character::capture() const
+{
+    const auto& actor = *state_;
+    return {actor.spawn, actor.previous, actor.current, from_jolt(actor.controller->GetLinearVelocity()),
+            actor.velocity, actor.capsule, actor.groups, actor.jump, actor.external};
+}
+
+void Character::restore(const CharacterMotion& motion)
+{
+    if (!detail::finite(motion.spawn) || !detail::finite(motion.previous) ||
+        !detail::finite(motion.velocity) || !detail::finite(motion.pending))
+        throw std::invalid_argument("nonfinite character motion");
+    set_external_position(motion.position, motion.capsule);
+    auto& actor = *state_;
+    actor.spawn = motion.spawn;
+    actor.previous = motion.previous;
+    actor.velocity = motion.pending;
+    actor.jump = motion.jump;
+    actor.groups = motion.groups;
+    actor.external = motion.external;
+    actor.controller->SetLinearVelocity(to_jolt(motion.velocity));
+    if (!actor.external) actor.world->refresh_contacts(actor);
+}
+
 PhysicsWorld::PhysicsWorld(const MeshData& map) : PhysicsWorld(map, std::nullopt, nullptr)
 {
 }
@@ -739,6 +763,41 @@ void PhysicsWorld::set_kinematic_pose(std::size_t index, Vec3 center, float yaw)
     const auto rotation = JPH::Quat::sRotation(JPH::Vec3::sAxisY(), yaw);
     impl_->system.GetBodyInterface().SetPositionAndRotationWhenChanged(
         id, to_jolt(center), rotation, JPH::EActivation::DontActivate);
+}
+
+void PhysicsWorld::set_kinematic_pose(std::size_t index, const Mat4& pose)
+{
+    const auto id = impl_->kinematic.at(index);
+    if (id.IsInvalid()) throw std::invalid_argument("removed kinematic body");
+    const auto [center,rotation] = Impl::rigid_pose(pose);
+    auto& bodies = impl_->system.GetBodyInterface();
+    if (impl_->cancel_platform(id))
+        bodies.SetLinearAndAngularVelocity(id, JPH::Vec3::sZero(), JPH::Vec3::sZero());
+    bodies.SetPositionAndRotationWhenChanged(id,center,rotation,JPH::EActivation::DontActivate);
+}
+
+std::size_t PhysicsWorld::kinematic_count() const noexcept
+{
+    return impl_->kinematic.size();
+}
+
+void PhysicsWorld::restore_kinematic_handles(std::span<const std::size_t> handles, std::size_t count)
+{
+    if (handles.size() != impl_->kinematic.size() || !impl_->moving_platforms.empty())
+        throw std::invalid_argument("expected one handle per collider between ticks");
+    std::vector<JPH::BodyID> restored(count);
+    for (std::size_t i = 0; i < handles.size(); ++i) {
+        const auto body = impl_->kinematic[i];
+        if (body.IsInvalid()) continue;
+        const auto handle = handles[i];
+        if (handle >= count || !restored[handle].IsInvalid())
+            throw std::invalid_argument("invalid or duplicate collider handle");
+        restored[handle] = body;
+    }
+    // Validate the complete table before changing any reverse lookup.
+    for (std::size_t i = 0; i < count; ++i)
+        if (!restored[i].IsInvalid()) impl_->slots[restored[i].GetIndex()].handle = i;
+    impl_->kinematic.swap(restored);
 }
 
 void PhysicsWorld::move_kinematic_box(std::size_t index, Vec3 center, float yaw)
@@ -920,16 +979,59 @@ Debris::Debris(PhysicsWorld& world, std::span<const DebrisPart> parts) : state_(
 
 Debris::~Debris() = default;
 
-static Mat4 interpolated_box(const auto& box, float interpolation)
+static Mat4 rigid_matrix(Vec3 center, JPH::QuatArg rotation)
 {
-    validate_interpolation(interpolation);
-    const auto center = from_jolt(box.previous.center + (box.current.center - box.previous.center) * interpolation);
-    const auto rotation = box.previous.rotation.SLERP(box.current.rotation, interpolation);
     const auto x = rotation.RotateAxisX();
     const auto y = rotation.RotateAxisY();
     const auto z = rotation.RotateAxisZ();
     return {{x.GetX(), x.GetY(), x.GetZ(), 0, y.GetX(), y.GetY(), y.GetZ(), 0,
         z.GetX(), z.GetY(), z.GetZ(), 0, center.x, center.y, center.z, 1}};
+}
+
+static Mat4 interpolated_box(const auto& box, float interpolation)
+{
+    validate_interpolation(interpolation);
+    const auto center = box.previous.center + (box.current.center - box.previous.center) * interpolation;
+    return rigid_matrix(from_jolt(center),box.previous.rotation.SLERP(box.current.rotation, interpolation));
+}
+
+Mat4 PhysicsWorld::kinematic_pose(std::size_t index) const
+{
+    const auto id = impl_->kinematic.at(index);
+    if (id.IsInvalid()) throw std::invalid_argument("removed kinematic body");
+    JPH::RVec3 center;
+    JPH::Quat rotation;
+    impl_->system.GetBodyInterface().GetPositionAndRotation(id,center,rotation);
+    return rigid_matrix(from_jolt(center),rotation);
+}
+
+void Debris::capture(std::span<DebrisPart> destination) const
+{
+    const auto& parts = state_->parts;
+    if (destination.size() != parts.size()) throw std::invalid_argument("incorrect debris part count");
+    const auto& bodies = state_->scene->system.GetBodyLockInterfaceNoLock();
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+        const auto& pose = parts[i].current;
+        const auto& body = *bodies.TryGetBody(parts[i].body);
+        const auto* shape = static_cast<const JPH::BoxShape*>(body.GetShape());
+        destination[i] = {rigid_matrix(from_jolt(pose.center),pose.rotation),
+            from_jolt(shape->GetHalfExtent()), from_jolt(body.GetLinearVelocity()),
+            from_jolt(body.GetAngularVelocity()), 1.0f / body.GetMotionProperties()->GetInverseMass()};
+    }
+    // Only joints need a reverse lookup. Small effects pay no storage or
+    // update cost between captures. Express pivots in current world space.
+    const auto index = [&](const JPH::Body* body) {
+        return std::size_t(std::ranges::find(parts,body->GetID(),&PhysicsWorld::Impl::DynamicBox::body)-parts.begin());
+    };
+    for (const auto& joint : state_->joints) {
+        const auto* link = static_cast<const JPH::SwingTwistConstraint*>(joint.GetPtr());
+        const auto* child = link->GetBody2();
+        auto& part = destination[index(child)];
+        part.parent = index(link->GetBody1());
+        part.pivot = from_jolt(child->GetCenterOfMassTransform()*link->GetLocalSpacePosition2());
+        part.swing = link->GetNormalHalfConeAngle();
+        part.twist = link->GetTwistMaxAngle();
+    }
 }
 
 struct SpringBody::State {
@@ -998,6 +1100,28 @@ Mat4 SpringBody::transform(float interpolation) const
 bool SpringBody::active() const
 {
     return state_->scene->system.GetBodyInterface().IsActive(state_->box.body);
+}
+
+RigidMotion SpringBody::capture() const
+{
+    const auto& box = state_->box;
+    JPH::Vec3 linear, angular;
+    state_->scene->system.GetBodyInterface().GetLinearAndAngularVelocity(box.body,linear,angular);
+    return {rigid_matrix(from_jolt(box.current.center),box.current.rotation),
+            from_jolt(linear),from_jolt(angular),active()};
+}
+
+void SpringBody::restore(const RigidMotion& motion)
+{
+    if (!detail::finite(motion.velocity) || !detail::finite(motion.spin))
+        throw std::invalid_argument("nonfinite spring velocity");
+    auto& box = state_->box;
+    auto& bodies = state_->scene->system.GetBodyInterface();
+    const auto pose = PhysicsWorld::Impl::rigid_pose(motion.pose);
+    bodies.SetPositionRotationAndVelocity(box.body,pose.center,pose.rotation,to_jolt(motion.velocity),to_jolt(motion.spin));
+    if (motion.active) bodies.ActivateBody(box.body);
+    else bodies.DeactivateBody(box.body);
+    box.previous = box.current = pose;
 }
 
 Mat4 PhysicsWorld::box_transform(std::size_t index, float interpolation) const
