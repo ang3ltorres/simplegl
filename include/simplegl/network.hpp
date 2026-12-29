@@ -16,8 +16,9 @@ struct NetworkEvent {
     std::span<const std::byte> payload{}; // Valid only until the next poll on this host.
 };
 
-// Single-threaded IPv4 UDP transport. Reliable messages and sequenced snapshots
-// use separate channels. Poll regularly to progress connections and deliveries.
+// Poll regularly on the application thread. Linux uses ENet over IPv4 UDP.
+// Browsers use reliable WebSockets on the page's origin. Pass an empty
+// address and use the port as the room number for both host and guests.
 class NetworkHost final {
 public:
     static constexpr std::size_t max_payload = 1200;

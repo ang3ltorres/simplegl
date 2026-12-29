@@ -181,7 +181,7 @@ private:
     std::optional<Rect> region_;
 };
 
-// Linux / OpenGL ES 3.0. Owns its SDL window and exclusive graphics state.
+// OpenGL ES 3.0 or WebGL 2. Owns its SDL window and exclusive graphics state.
 // Main-thread API. Do not issue raw GL commands into this context.
 // Setup/resource failures throw std::runtime_error; invalid arguments and frame
 // misuse throw std::invalid_argument and std::logic_error respectively.

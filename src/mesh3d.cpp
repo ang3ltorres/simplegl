@@ -186,7 +186,7 @@ void main() {
 #endif
 #ifdef PLANAR_OVERLAY
     highp vec2 projected = overlay_uv.xy - eye_offset.xz * overlay_uv.zw;
-    color = mix(color, overlay_color.rgb, overlay_color.a * texture(overlay_image, projected).a);
+    color = mix(color, overlay_color.rgb, overlay_color.a * texture(overlay_image, projected).r);
 #endif
     output_color = vec4(color, alpha);
 }
@@ -334,7 +334,7 @@ void bake_pose(MeshData& mesh, std::span<const Mat4> palette) {
         Vec3 position{}, normal{};
         for (unsigned j = 0; j < 4; ++j) {
             if (skin.joints[j] >= palette.size()) throw std::invalid_argument("missing joint in skin palette");
-            if (!skin.weights[j]) continue;
+            if (skin.weights[j] == 0) continue;
             const auto& m = palette[skin.joints[j]].values;
             const auto rotate = [&](Vec3 v) {
                 return Vec3{m[0]*v.x + m[4]*v.y + m[8]*v.z,
@@ -626,8 +626,8 @@ Mesh3D Renderer3D::create_mesh(const MeshData& data, const Mesh3D* texture_sourc
         for (const auto& vertex : data.skin) {
             check_weights(vertex);
             const auto& w = vertex.weights;
-            if (w[2] || w[3]) mesh->influences = 4;
-            else if (w[0] != 1 || w[1]) mesh->influences = std::max(mesh->influences, 2);
+            if (w[2] != 0 || w[3] != 0) mesh->influences = 4;
+            else if (w[0] != 1 || w[1] != 0) mesh->influences = std::max(mesh->influences, 2);
             for (const auto joint : vertex.joints) {
                 if (joint >= max_skin_joints) throw std::invalid_argument("joint exceeds shader limit");
                 mesh->required_joints = std::max(mesh->required_joints, std::size_t(joint) + 1);

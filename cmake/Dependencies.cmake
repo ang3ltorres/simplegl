@@ -10,7 +10,7 @@ if(SIMPLEGL_BUILD_COMPRESSION)
     FetchContent_MakeAvailable(simplegl_lz4)
 endif()
 
-if(SIMPLEGL_BUILD_NETWORK)
+if(SIMPLEGL_BUILD_NETWORK AND NOT EMSCRIPTEN)
     FetchContent_Declare(simplegl_enet
         URL https://codeload.github.com/lsalzman/enet/tar.gz/refs/tags/v1.3.18
         URL_HASH SHA256=28603c895f9ed24a846478180ee72c7376b39b4bb1287b73877e5eae7d96b0dd
@@ -107,6 +107,7 @@ if(SIMPLEGL_BUILD_PHYSICS)
         set(JPH_USE_DX12 OFF)
         set(JPH_USE_VK OFF)
         set(JPH_USE_MTL OFF)
+        set(USE_WASM_SIMD ${EMSCRIPTEN})
         foreach(feature IN ITEMS SSE4_1 SSE4_2 AVX AVX2 AVX512 LZCNT TZCNT F16C FMADD)
             set(USE_${feature} OFF)
         endforeach()

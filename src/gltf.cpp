@@ -21,6 +21,12 @@ namespace simplegl {
 namespace {
 namespace fg = fastgltf;
 
+#if defined(FASTGLTF_HAS_MEMORY_MAPPED_FILE)
+using GltfFile = fg::MappedGltfFile;
+#else
+using GltfFile = fg::GltfDataBuffer;
+#endif
+
 [[noreturn]] void fail(std::string_view message) {
     throw std::runtime_error(std::string(message));
 }
@@ -760,7 +766,7 @@ auto read_file(const char* path, const GltfOptions& options, bool animated, Read
     if (!path || !*path) throw std::invalid_argument("glTF path must not be empty");
     try {
         const std::filesystem::path file(path);
-        auto data = fg::MappedGltfFile::FromPath(file);
+        auto data = GltfFile::FromPath(file);
         check(data.error());
         fg::Parser parser(fg::Extensions::KHR_materials_unlit);
         using enum fg::Category;

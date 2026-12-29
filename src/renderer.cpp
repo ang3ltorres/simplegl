@@ -1,8 +1,8 @@
 #include <simplegl/simplegl.hpp>
 #include "render_access.hpp"
+#include "platform.hpp"
 
 #include <SDL3/SDL.h>
-#include <EGL/egl.h>
 #include <GLES3/gl3.h>
 
 #include <algorithm>
@@ -91,7 +91,7 @@ precision mediump float;
 in highp vec2 texture_uv;
 in mediump vec4 tint;
 uniform sampler2D image;
-uniform int image_kind; // 0 straight alpha, 1 premultiplied, 2 solid
+uniform int image_kind; // 0 straight alpha, 1 premultiplied, 2 solid, 3 R8 coverage
 uniform bool output_premultiplied;
 out vec4 output_color;
 void main() {
@@ -101,7 +101,11 @@ void main() {
                         ? vec4(1.0) : textureLod(image, texture_uv, 0.0);
     // Offscreen compositing keeps associated (premultiplied) RGB, avoiding
     // dark edges when transparent layers are sampled, filtered and tinted.
-    if (image_kind == 1 && !output_premultiplied) {
+    // ES 3 and WebGL 2 share R8 storage. Reading coverage here also keeps
+    // a solid rectangle in a text batch fully opaque (sample_color.r = 1).
+    if (image_kind == 3) {
+        sample_color = output_premultiplied ? vec4(sample_color.r) : vec4(1.0, 1.0, 1.0, sample_color.r);
+    } else if (image_kind == 1 && !output_premultiplied) {
         sample_color.rgb = sample_color.a > 0.0 ? sample_color.rgb / sample_color.a : vec3(0.0);
     } else if (image_kind == 0 && output_premultiplied) {
         sample_color.rgb *= sample_color.a;
@@ -214,7 +218,8 @@ struct Device {
     std::size_t count{};
     GLuint batch_texture{}; // Zero denotes solid geometry.
     bool triangles{};
-    bool batch_premultiplied{};
+    enum class ImageKind : GLint { straight, premultiplied, solid, mask };
+    ImageKind batch_kind{};
     FrameStats frame_stats{};
     bool frame_active{};
     Rect view{};
@@ -230,6 +235,13 @@ struct Device {
     void bind_target(RenderTextureState* next) noexcept {
         const auto previous_size = target_size();
         target = next;
+        // A freshly allocated or previously sampled render texture may still
+        // be on unit 0. WebGL checks every active sampler, even when the
+        // first untextured mesh skips the lookup in the fragment shader.
+        if (target) {
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, 0);
+        }
         glBindFramebuffer(GL_FRAMEBUFFER, target_framebuffer());
         const Size size = target_size();
         if (pipeline_3d && size != previous_size) glViewport(0, 0, size.width, size.height);
@@ -291,17 +303,7 @@ struct Device {
     }
 
     void refresh_framebuffer() {
-        // Hidden Wayland windows can report a requested size before their
-        // native EGL drawable is resized. Query the actual rendering surface.
-        const EGLDisplay display = SDL_EGL_GetCurrentDisplay();
-        const EGLSurface surface = SDL_EGL_GetWindowSurface(window);
-        EGLint width = 0;
-        EGLint height = 0;
-        if (!display || !surface || !eglQuerySurface(display, surface, EGL_WIDTH, &width) ||
-            !eglQuerySurface(display, surface, EGL_HEIGHT, &height) || width <= 0 || height <= 0) {
-            throw std::runtime_error("querying EGL framebuffer dimensions failed");
-        }
-        framebuffer = {width, height};
+        framebuffer = platform::framebuffer_size(window);
     }
 
     void initialize(const WindowOptions& options) {
@@ -314,7 +316,7 @@ struct Device {
         capacity = options.batch_capacity;
         instances = std::make_unique_for_overwrite<std::byte[]>(capacity * sizeof(Instance));
 
-        SDL_SetHint(SDL_HINT_VIDEO_FORCE_EGL, "1");
+        platform::prepare_video();
         if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
             sdl_error("initializing SDL video");
         }
@@ -360,9 +362,7 @@ struct Device {
             glGetIntegerv(GL_DEPTH_BITS, &depth_bits);
             if (depth_bits < 16) throw std::runtime_error("a depth buffer is required for 3D rendering");
         }
-        SDL_GL_SetSwapInterval(options.vsync ? 1 : 0);
-        int interval = 0;
-        vsync = SDL_GL_GetSwapInterval(&interval) && interval != 0;
+        vsync = platform::set_vsync(options.vsync);
         refresh_framebuffer();
         view = {0, 0, static_cast<float>(framebuffer.width), static_cast<float>(framebuffer.height)};
         glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_texture_size);
@@ -434,7 +434,7 @@ struct Device {
         glBindBuffer(GL_ARRAY_BUFFER, instance_buffer);
         const Size size = target_size();
         glViewport(0, 0, size.width, size.height);
-        glUniform1i(image_kind_uniform, solid ? 2 : static_cast<GLint>(batch_premultiplied));
+        glUniform1i(image_kind_uniform, static_cast<GLint>(batch_kind));
         glUniform1i(output_premultiplied_uniform, (target || blend != Blend::opaque) ? 1 : 0);
         const float sx = 2.0f / view.width;
         const float sy = -2.0f / view.height;
@@ -472,10 +472,9 @@ struct Device {
         }
     }
 
-    void submit(GLuint texture, Rect uv, Rect destination, Color tint, const DrawOptions& options,
-                bool premultiplied = false) {
+    void submit(const Texture* texture, Rect uv, Rect destination, Color tint, const DrawOptions& options) {
         require_frame();
-        if (target && target->image.id_ == texture) {
+        if (target && texture == &target->image) {
             throw std::logic_error("cannot sample the active render texture; switch targets first");
         }
         const Vec2 end = validate_rect(destination);
@@ -521,17 +520,19 @@ struct Device {
             ++frame_stats.culled;
             return;
         }
-        append(instance, texture, options, premultiplied, false);
+        append(instance, texture, options, false);
     }
 
-    void append(Instance& instance, GLuint texture, const DrawOptions& options, bool premultiplied, bool triangle) {
-        if (count == capacity || (count != 0 && ((texture && batch_texture != texture) || triangle != triangles))) {
+    void append(Instance& instance, const Texture* texture, const DrawOptions& options, bool triangle) {
+        if (count == capacity || (count != 0 && ((texture && batch_texture != texture->id_) || triangle != triangles))) {
             flush();
         }
         if (count == 0) {
-            batch_texture = texture;
+            batch_texture = texture ? texture->id_ : 0;
             triangles = triangle;
-            batch_premultiplied = premultiplied;
+            batch_kind = !texture ? ImageKind::solid :
+                         texture->render_texture_ ? ImageKind::premultiplied :
+                         texture->format_ == TextureFormat::mask8 ? ImageKind::mask : ImageKind::straight;
         }
         if (batch_texture == 0) {
             std::memcpy(instances.get() + count * solid_stride, &instance, solid_stride);
@@ -703,6 +704,7 @@ void Texture::set_filter(Filter filter) {
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, id_);
     set_texture_filter(filter);
+    if (render_texture_) glBindTexture(GL_TEXTURE_2D, 0);
 }
 
 Renderer::Renderer(const WindowOptions& options) {
@@ -761,14 +763,6 @@ Texture Renderer::create_texture_data(Size size, const void* data, std::size_t c
         const bool mask = format == TextureFormat::mask8;
         glTexImage2D(GL_TEXTURE_2D, 0, mask ? GL_R8 : GL_RGBA8, size.width, size.height, 0,
                      mask ? GL_RED : GL_RGBA, GL_UNSIGNED_BYTE, data);
-        if (mask) {
-            // ES 3.0 texture swizzles let masks use the existing sprite shader
-            // and instance format, without a separate text rendering pipeline.
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_ONE);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, GL_ONE);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_ONE);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_RED);
-        }
         set_texture_filter(filter);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
@@ -863,7 +857,7 @@ void Renderer::draw(const Texture& texture, Rect destination, const DrawOptions&
         throw std::invalid_argument("texture is empty or belongs to another renderer");
     }
     const Rect uv = texture.render_texture_ ? Rect{0, 1, 1, -1} : Rect{0, 0, 1, 1};
-    device_->submit(texture.id_, uv, destination, options.tint, options, texture.render_texture_);
+    device_->submit(&texture, uv, destination, options.tint, options);
 }
 
 void Renderer::draw_region(const Texture& texture, Rect source, Rect destination, const DrawOptions& options) {
@@ -882,11 +876,11 @@ void Renderer::draw_region(const Texture& texture, Rect source, Rect destination
         uv.y = 1.0f - uv.y;
         uv.height = -uv.height;
     }
-    device_->submit(texture.id_, uv, destination, options.tint, options, texture.render_texture_);
+    device_->submit(&texture, uv, destination, options.tint, options);
 }
 
 void Renderer::fill_rect(Rect destination, Color color, const DrawOptions& options) {
-    device_->submit(0, {}, destination, color, options);
+    device_->submit(nullptr, {}, destination, color, options);
 }
 
 void Renderer::fill_triangle(Vec2 a, Vec2 b, Vec2 c, Color color) {
@@ -906,7 +900,7 @@ void Renderer::fill_triangle(Vec2 a, Vec2 b, Vec2 c, Color color) {
         ++device_->frame_stats.culled;
         return;
     }
-    device_->append(instance, 0, {}, false, true);
+    device_->append(instance, nullptr, {}, true);
 }
 
 void Renderer::set_view(Rect world) {

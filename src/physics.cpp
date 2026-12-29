@@ -1,6 +1,7 @@
 #include <simplegl/physics.hpp>
 #include <simplegl/mesh3d.hpp>
 #include "normal3d.hpp"
+#include "platform.hpp"
 
 #include <Jolt/Jolt.h>
 #include <Jolt/Core/Factory.h>
@@ -37,7 +38,6 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
-#include <thread>
 #include <vector>
 
 namespace simplegl {
@@ -247,9 +247,8 @@ struct PhysicsWorld::Impl
     JPH::JobSystem* step_jobs() {
         if (effects.empty() || system.GetNumActiveBodies(JPH::EBodyType::RigidBody) < 192) return &jobs;
         if (!workers) {
-            static const unsigned cores = std::thread::hardware_concurrency();
-            if (cores < 3) return &jobs;
-            const int count = int(std::min(3u, cores - 2));
+            const int count = int(platform::worker_count());
+            if (!count) return &jobs;
             workers = std::make_unique<JPH::JobSystemThreadPool>(JPH::cMaxPhysicsJobs, JPH::cMaxPhysicsBarriers, count);
         }
         return workers.get();

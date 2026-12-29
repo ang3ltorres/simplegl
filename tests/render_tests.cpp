@@ -265,7 +265,18 @@ void coverage_masks(Renderer& renderer) {
     near_color(image.at(2, 2), {0, 0, 0, 0}, "zero coverage is transparent");
     near_color(image.at(12, 2), {50, 25, 13, 64}, "quarter coverage and tinted RGB");
     near_color(image.at(2, 12), {100, 50, 25, 128}, "half coverage and row orientation");
-    near_color(image.at(12, 12), {200, 100, 50, 255}, "full coverage swizzles to white RGB");
+    near_color(image.at(12, 12), {200, 100, 50, 255}, "full coverage preserves the tint");
+    renderer.end();
+
+    // Opaque draws keep straight RGB even where glyph coverage is partial.
+    renderer.begin({0, 0, 0, 0});
+    renderer.set_blend(Blend::opaque);
+    renderer.draw(mask, {0, 0, 16, 16}, {.tint = {200, 100, 50, 255}});
+    renderer.fill_rect({0, 0, 4, 4}, white);
+    image.read(renderer);
+    near_color(image.at(2, 2), white, "solid geometry in a coverage batch");
+    near_color(image.at(12, 2), {200, 100, 50, 64}, "straight mask without blending");
+    renderer.set_blend(Blend::alpha);
     renderer.end();
     constexpr std::array<std::uint8_t, 1> full{255};
     constexpr std::array<std::uint8_t, 1> empty{0};
@@ -822,7 +833,7 @@ int main() {
             resource_mutation(renderer);
             std::puts("PASS updates, destruction, moves, filter changes");
             coverage_masks(renderer);
-            std::puts("PASS single-channel masks, swizzles, updates, and format validation");
+            std::puts("PASS single-channel masks, updates, and format validation");
             state_and_transforms(renderer);
             std::puts("PASS clipping, blending, alpha, view, rotation, overflow handling");
             validation(renderer);
