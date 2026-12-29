@@ -9,12 +9,20 @@
 #include <thread>
 
 void simplegl::run(std::unique_ptr<Application> application) {
+    const bool android = SDL_strcmp(SDL_GetPlatform(), "Android") == 0;
     for (;;) {
         switch (application->frame()) {
         case NextFrame::quit: return;
-        case NextFrame::on_event:
+        case NextFrame::on_event: {
+            // Android wakes its lifecycle queue on every SDL_PushEvent, including
+            // the poll sentinel SDL creates while waiting. Disable it only during
+            // the blocking wait so an idle menu cannot keep waking itself up.
+            const bool sentinel = android && SDL_EventEnabled(SDL_EVENT_POLL_SENTINEL);
+            if (sentinel) SDL_SetEventEnabled(SDL_EVENT_POLL_SENTINEL, false);
             if (!SDL_WaitEvent(nullptr)) SDL_Delay(16);
+            if (sentinel) SDL_SetEventEnabled(SDL_EVENT_POLL_SENTINEL, true);
             break;
+        }
         case NextFrame::poll: SDL_Delay(10); break;
         case NextFrame::animate: break;
         }

@@ -156,7 +156,9 @@ int main() {
 ```
 
 Keep persistent state in the application object. `run` owns it until quit.
-Linux drives the loop synchronously and waits on SDL when idle. The browser
+Linux and Android wait for SDL input when idle. On Android the loop disables
+SDL's poll sentinel during that wait so idle screens can sleep. Normal frames
+keep SDL's protection against input starvation. The browser
 schedules a callback with `requestAnimationFrame` and returns from `run`.
 Use `animate` for moving scenes, `on_event` for a static screen that needs
 only SDL input, and `poll` for asynchronous work such as a network lobby.
