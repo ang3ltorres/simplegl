@@ -1,5 +1,6 @@
 #include <simplegl/physics.hpp>
 #include <simplegl/mesh3d.hpp>
+#include "character_index.hpp"
 #include "normal3d.hpp"
 #include "platform.hpp"
 
@@ -8,7 +9,6 @@
 #include <Jolt/Core/JobSystemSingleThreaded.h>
 #include <Jolt/Core/JobSystemThreadPool.h>
 #include <Jolt/Core/TempAllocator.h>
-#include <Jolt/Geometry/AABox4.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Character/CharacterVirtual.h>
 #include <Jolt/Physics/Collision/BroadPhase/BroadPhaseLayerInterfaceTable.h>
@@ -31,7 +31,6 @@
 #include <Jolt/RegisterTypes.h>
 
 #include <algorithm>
-#include <bit>
 #include <cmath>
 #include <limits>
 #include <numbers>
@@ -254,30 +253,10 @@ struct PhysicsWorld::Impl
         return workers.get();
     }
 
-    // Shape bounds are invariant between character moves. Check them in a
-    // contiguous array before asking Jolt for the actual contact manifolds.
-    // Sequential updates preserve registration order and see earlier moves.
+    // Each character sees earlier moves in this tick, in registration order.
     struct CharacterPairs final : JPH::CharacterVsCharacterCollision {
-        // Four candidates per SIMD test. Only dereference controllers for
-        // actual overlaps and visit them in the original registration order.
-        struct Bounds {
-            JPH::Vec4 minimum[3], maximum[3];
-            Bounds() {
-                for (unsigned lane = 0; lane < 4; ++lane) set(lane, JPH::AABox{});
-            }
-            unsigned overlaps(const JPH::AABox& box) const {
-                return unsigned(JPH::AABox4VsBox(box, minimum[0], minimum[1], minimum[2],
-                                                maximum[0], maximum[1], maximum[2]).GetTrues());
-            }
-            void set(unsigned lane, const JPH::AABox& box) {
-                for (unsigned axis = 0; axis < 3; ++axis) {
-                    minimum[axis][lane] = box.mMin[axis];
-                    maximum[axis][lane] = box.mMax[axis];
-                }
-            }
-        };
         std::vector<Character::State*> entries;
-        std::vector<Bounds> groups;
+        detail::CharacterIndex index;
         mutable JPH::CharacterVsCharacterCollisionSimple nearby;
 
         void refresh(Character::State& actor) {
@@ -286,30 +265,20 @@ struct PhysicsWorld::Impl
             // Leave tolerance for the difference between world coordinates
             // and Jolt's relative coordinates in the narrow phase.
             box.ExpandBy(JPH::Vec3::sReplicate(c.GetCharacterPadding()+0.001f));
-            groups[actor.slot/4].set(unsigned(actor.slot%4), box);
+            index.update(actor.slot, box);
         }
 
         void add(Character::State& actor) {
             actor.slot = entries.size();
-            if (actor.slot/4 == groups.size()) groups.emplace_back();
+            index.add();
             entries.push_back(&actor);
             refresh(actor);
         }
 
         void remove(const Character::State& actor) {
             entries.erase(entries.begin()+static_cast<std::ptrdiff_t>(actor.slot));
-            for (auto i = actor.slot; i < entries.size(); ++i) {
-                entries[i]->slot = i;
-                // Compact in the same order without querying every shape.
-                auto& to = groups[i/4];
-                const auto& from = groups[(i+1)/4];
-                for (unsigned axis = 0; axis < 3; ++axis) {
-                    to.minimum[axis][unsigned(i%4)] = from.minimum[axis][unsigned((i+1)%4)];
-                    to.maximum[axis][unsigned(i%4)] = from.maximum[axis][unsigned((i+1)%4)];
-                }
-            }
-            if (entries.size()%4 == 0) groups.pop_back();
-            else groups.back().set(unsigned(entries.size()%4), JPH::AABox{});
+            index.remove(actor.slot);
+            for (auto i = actor.slot; i < entries.size(); ++i) entries[i]->slot = i;
         }
 
         // ExtendedUpdate also queries at proposed poses, e.g. a step up a
@@ -321,18 +290,10 @@ struct PhysicsWorld::Impl
             bounds.mMin += JPH::Vec3::sMin(sweep, JPH::Vec3::sZero());
             bounds.mMax += JPH::Vec3::sMax(sweep, JPH::Vec3::sZero());
             nearby.mCharacters.clear();
-            std::size_t base = 0;
-            for (const auto& group : groups) {
-                unsigned mask = group.overlaps(bounds);
-                while (mask) {
-                    const auto i = base + unsigned(std::countr_zero(mask));
-                    if (i >= entries.size()) break;
-                    const auto& other = entries[i]->controller;
-                    if (other.GetPtr() != c) nearby.Add(other);
-                    mask &= mask - 1;
-                }
-                base += 4;
-            }
+            index.overlaps(bounds, [&](std::size_t i) {
+                const auto& other = entries[i]->controller;
+                if (other.GetPtr() != c) nearby.Add(other);
+            });
             return !nearby.mCharacters.empty();
         }
 

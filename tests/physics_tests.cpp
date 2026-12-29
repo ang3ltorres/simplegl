@@ -256,10 +256,12 @@ int main() {
         PhysicsWorld room(floor);
         Character runner(room, {-2, 0, 0});
         auto temporary = std::make_unique<Character>(room, Vec3{0, 0, -3});
-        // Removing 'temporary' moves the blocker across a four-lane boundary.
-        std::array<std::unique_ptr<Character>,6> spectators;
+        // Removing 'temporary' shifts the blocker from slot 128 to 127.
+        // Some spectators share the runner's buckets from another floor
+        // or one full grid period away. Neither may block its movement.
+        std::array<std::unique_ptr<Character>,126> spectators;
         for (unsigned i=0; i<spectators.size(); ++i) {
-            const Vec3 position{float(i)-3,0,3};
+            const Vec3 position{float(i%7)-3, i%2 ? -10.f : 0.f, i%2 ? 0.f : -512.f};
             spectators[i] = std::make_unique<Character>(room,position);
             spectators[i]->set_external_position(position);
         }
