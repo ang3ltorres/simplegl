@@ -1,5 +1,23 @@
 # Validation record
 
+## 2026-12-28 · Linux and WebAssembly
+
+The GCC build passed the eight native tests under Xvfb with compression enabled.
+Emscripten 7.0.5 built the same physics, mixer, compression and Pong logic checks.
+All four passed through CTest and the SDK's Node emulator. A standalone audio test
+caught a stack overflow on the original 64 KiB stack. The audio library now
+propagates the larger stack requirement independently of physics.
+
+Headless Chrome with SwiftShader ran the demo under WebGL 2 and reported
+108 rendered objects in two draw calls. The installed-package consumer ran
+on Linux and in Chrome. The browser audio tests passed with decoded and
+streaming WAV, FLAC, Vorbis and MP3, and a silent Web Audio device advanced
+both a streaming and a filtered voice. The game exercised all eleven maps.
+The untextured minimap on Test Range caught a framebuffer feedback loop fixed
+by detaching the sampled texture when binding a render target.
+
+## Original measurements
+
 Validated on 2026-12-02. These are local measurements, not portable performance
 guarantees or a comparison against the reference projects.
 

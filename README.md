@@ -1,8 +1,9 @@
 # simplegl
 
-A small C++20 2D and 3D rendering library for **Linux**, built with **GCC/G++**,
-**SDL3**, **EGL**, and **OpenGL ES 3.0**. The renderer uses only ES 3.0 features
-and GLSL ES `#version 300 es`, even when a driver provides a newer context.
+A small C++20 2D and 3D rendering library for **Linux and WebAssembly**.
+Linux uses GCC, SDL3 and EGL. The browser build uses Emscripten and SDL3.
+Both run the same OpenGL ES 3.0 renderer and GLSL ES `#version 300 es` shaders
+through native GLES or [WebGL 2](https://emscripten.org/docs/porting/multimedia_and_graphics/OpenGL-support.html).
 
 The current API covers textured sprites, atlas regions, solid rectangles,
 rotation, tinting, UV flips, an axis-aligned camera, scissor clipping,
@@ -25,7 +26,7 @@ It reads existing contacts, including compound shapes and barriers hidden
 from rays. It returns an empty optional when no box opposed that direction.
 Debris exposes the last simulated center of each part and accepts additive
 linear and angular velocity, including after the body has gone to sleep.
-World stepping is synchronous. In scenes with debris and at least 192 active
+World stepping is synchronous. On Linux, in scenes with debris and at least 192 active
 rigid bodies, Jolt can share the solve with up to three extra workers.
 The world creates them on demand and reuses them across bursts. Character
 movement stays in registration order and small steps run on the caller.
@@ -41,7 +42,7 @@ image formats through their own
 decoders. CMake retrieves missing
 third-party source dependencies and compiles them as part of the normal build.
 
-## Build and run
+## Build and run on Linux
 
 Requirements: GCC with C++20 support (GCC 12 or newer recommended), CMake 3.24+,
 GNU Make, pkg-config, and your OS's window-system/EGL/GLES development files.
@@ -73,7 +74,92 @@ The demo needs no external assets. Escape closes it. For a short smoke run:
 ./build/release/simplegl_demo --hidden --frames 3
 ```
 
-### Dependency retrieval and reuse
+## WebAssembly
+
+Install and activate the [Emscripten SDK](https://emscripten.org/docs/getting_started/downloads.html)
+once. The `wasm` target searches `PATH`, `EMSDK` and `~/.local/opt/emsdk`.
+A different installation can be selected with `-DEMCMAKE=/path/to/emcmake`.
+Linux builds work without the SDK.
+
+```sh
+cmake -S . -B build -G "Unix Makefiles"
+cmake --build build --target wasm
+ctest --test-dir build/wasm --output-on-failure
+python3 -m http.server 8000 --bind 127.0.0.1 --directory build/wasm
+```
+
+Open [the demo](http://127.0.0.1:8000/simplegl_demo.html) in a WebGL 2 browser.
+The target uses a separate `build/wasm` tree, including its own static SDL3
+and dependency archives. It inherits the module switches. The default is
+Release with six compile jobs. Configure `WASM_BUILD_TYPE` and `WASM_BUILD_JOBS`
+in the outer build to change those defaults. The SDK currently warns about
+shared libraries with CMake 4.2.3. This build uses static libraries.
+
+For an independent web-only build, use the SDK directly.
+
+```sh
+emcmake cmake -S . -B build-web -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release
+cmake --build build-web --parallel 6
+```
+
+A parent project that uses
+`add_subdirectory` can call `simplegl_add_wasm_target()` once in its native
+configuration to create its own `wasm` target. Pass any required cache settings
+as arguments. Install web and Linux packages into separate prefixes.
+
+### One application loop
+
+```cpp
+#include <simplegl/application.hpp>
+#include <simplegl/simplegl.hpp>
+
+struct Game final : simplegl::Application {
+    simplegl::Renderer renderer;
+
+    simplegl::NextFrame frame() override {
+        SDL_Event event;
+        while (renderer.poll_event(event)) {
+            if (event.type == SDL_EVENT_QUIT) return simplegl::NextFrame::quit;
+        }
+        renderer.begin({22, 37, 48});
+        renderer.fill_rect({12, 12, 40, 40}, {120, 235, 140});
+        renderer.end();
+        return simplegl::NextFrame::on_event;
+    }
+};
+
+int main() {
+    simplegl::run(std::make_unique<Game>());
+}
+```
+
+Keep persistent state in the application object. `run` owns it until quit.
+Linux drives the loop synchronously and waits on SDL when idle. The browser
+schedules a callback with `requestAnimationFrame` and returns from `run`.
+Use `animate` for moving scenes, `on_event` for a static screen that needs
+only SDL input, and `poll` for asynchronous work such as a network lobby.
+Return promptly from a frame so the browser can dispatch input and complete I/O.
+The browser can render into a full-window `<canvas id="canvas">` sized with CSS.
+Jolt uses one serial job queue on the web. No shared memory or cross-origin
+isolation headers are required. Physics builds use WebAssembly SIMD.
+
+### Networking
+
+`simplegl::network` exposes the same `NetworkHost` API on both targets.
+Linux connects to IPv4 hosts over ENet. A browser uses a
+[WebSocket](https://emscripten.org/docs/porting/networking.html) relay on the
+page's origin. Use the same nonzero port number as the room ID on each end
+and an empty address on the browser client. All web packets are reliable
+and ordered. Native and browser peers use separate sessions.
+
+For browser rooms, use `python3 tools/serve_web.py /path/to/web-output`
+with Python 3.10+ and `websockets` 15. The output directory should contain only
+files intended for the players. Set `--bind` to the server's LAN address for
+other machines on a trusted network. The default is loopback on port 8000.
+Room numbers are public and the development relay has no authentication.
+The game host handles seats and commands. The relay forwards binary messages.
+
+## Dependency retrieval and reuse
 
 Third-party source retrieval uses CMake `FetchContent`, pinned revisions,
 SHA-256 checks, and TLS verification.
@@ -87,12 +173,13 @@ SHA-256 checks, and TLS verification.
 | stb_image | 2.34, commit `6b5799bae8a1fe3792691ef4b72ae26434c3e799` | Fetch through CMake; compile PNG/JPEG/BMP/TGA decoding into a separate core archive object, linked only if file loading is used |
 | fastgltf | 1.0.2 | CMake fetches and builds the static glTF parser with its pinned simdjson and simdutf dependencies when 3D is enabled |
 | LZ4 | 1.10.0 | Enable `SIMPLEGL_BUILD_COMPRESSION` to link `simplegl::compression` for bounded LZ4 blocks. Disabled by default. |
+| ENet | 1.3.18 | CMake builds the Linux transport when networking is enabled. The browser uses the SDK WebSocket API. |
 | Jolt Physics | 5.7.0 | CMake fetches and builds the static CPU library when `SIMPLEGL_BUILD_PHYSICS` is enabled |
 
 Sources stay under `build/release/_deps`. Subsequent configure/build steps reuse
 the downloaded sources and unchanged object files; they do not download or rebuild
 everything. Deleting the build directory also deletes that build's dependency cache.
-The compiler, system graphics drivers, and Linux development SDK remain OS prerequisites.
+For Linux, provide the compiler, graphics drivers and development SDK on the host.
 
 Use `-DSIMPLEGL_USE_SYSTEM_SDL=OFF` to require CMake's pinned SDL source build,
 and `-DSIMPLEGL_STATIC_SDL=ON` to select static SDL. If the requested installed
@@ -537,8 +624,8 @@ or glyph uploads during drawing. FreeType's library/face and the CPU raster buff
 are released at the end of construction. Each visible glyph uses one ordinary
 44-byte sprite instance. Adjacent glyphs from the same atlas share a batch.
 
-Atlases use GLES 3.0 `R8` storage: **one GPU byte per texel**, with texture swizzles
-mapping coverage to alpha. This saves 75% of texel storage compared with RGBA8.
+Atlases use GLES 3.0 `R8` storage at **one GPU byte per texel**. The shared
+fragment shader reads red-channel coverage as alpha. This saves 75% of texel storage compared with RGBA8.
 Transparent padding prevents filtering adjacent glyphs. The atlas keeps only
 used rows, within the configured width/height limit. The core renderer also exposes
 `create_mask_texture` and `Texture::update_mask` for other coverage-mask uses;
@@ -604,16 +691,16 @@ file data between voices loaded with the same path. Load a separate `Sound` for
 each overlapping voice; call `stop()` then `play()` to retrigger a playing effect.
 Loading and resource destruction belong outside time-critical gameplay paths.
 
-Streaming uses miniaudio's background decode worker and two buffered pages instead
-of loading the full track. Streamed seek/rewind operations take effect through the
-audio graph and worker, so cursor changes/output need not be immediate on the
-control thread. Vorbis callback-mode seeking can decode forward from an earlier
+Streaming uses two buffered pages. Linux decodes on a background worker. The
+Web Audio backend processes jobs from its callback. After a streamed seek
+or rewind, the audio graph may take a block to update the cursor and output. Vorbis callback-mode seeking can decode forward from an earlier
 position and is best kept out of latency-sensitive paths. The wrapper caches
 duration at load time, including an Ogg metadata probe when necessary.
 
 Ogg files use the Vorbis codec. WAV, FLAC, and MP3 use miniaudio's built-in decoders.
 ALSA and PulseAudio playback backends use runtime linking and require a working
-Linux audio service or device for playback.
+Linux audio service or device for playback. Browser playback can require a click
+or key press to resume the Web Audio context.
 
 `AudioEngine::create_sound` copies normalized mono/stereo float PCM once and
 supports source-rate conversion. Volume values are linear gains in `[0, 1]`;
@@ -789,8 +876,8 @@ that canvas at different scales, rotations and tints. It needs no external asset
 - The renderer owns its graphics state exclusively. Raw GL calls into its context
   are unsupported. SDL's event queue is shared; route events by `window_id()` if
   your application uses several windows.
-- Vsync is requested by default, but can be unavailable. Check `vsync_enabled()`
-  and add application-side pacing when needed. The demo does this.
+- On Linux, check `vsync_enabled()` and add application-side pacing if needed.
+  The browser callback is already display-paced.
 - Setup/resource failures throw `std::runtime_error`. Invalid arguments throw
   `std::invalid_argument`; frame misuse throws `std::logic_error`. Exceptions are
   for errors, not normal render-loop control flow.

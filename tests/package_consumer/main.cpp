@@ -1,4 +1,5 @@
 #include <simplegl/simplegl.hpp>
+#include <cstdio>
 #if defined(SIMPLEGL_CONSUMER_3D) || defined(SIMPLEGL_CONSUMER_PHYSICS)
 #include <simplegl/mesh3d.hpp>
 #endif
@@ -66,5 +67,7 @@ int main() {
     renderer.draw(composite);
     renderer.draw(from_file);
     renderer.end();
-    return renderer.stats().rendered == 2 ? 0 : 1;
+    if (renderer.stats().rendered != 2) return 1;
+    std::puts("PASS installed simplegl package");
+    return 0;
 }
