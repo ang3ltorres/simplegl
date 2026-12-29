@@ -2,6 +2,7 @@
 include(CMakeFindDependencyMacro)
 set(simplegl_sdl_target @simplegl_sdl_target@)
 include("${CMAKE_CURRENT_LIST_DIR}/SDLDependency.cmake")
+set(simplegl_compression_FOUND @SIMPLEGL_BUILD_COMPRESSION@)
 set(simplegl_physics_FOUND @SIMPLEGL_BUILD_PHYSICS@)
 if(@SIMPLEGL_BUILD_AUDIO@ OR simplegl_physics_FOUND)
     find_dependency(Threads)

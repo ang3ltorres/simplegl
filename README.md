@@ -86,6 +86,7 @@ SHA-256 checks, and TLS verification.
 | FreeType | 2.14.3 | Fetch when text is enabled; compile only the TrueType/SFNT/grayscale subset into `simplegl_text` |
 | stb_image | 2.34, commit `6b5799bae8a1fe3792691ef4b72ae26434c3e799` | Fetch through CMake; compile PNG/JPEG/BMP/TGA decoding into a separate core archive object, linked only if file loading is used |
 | fastgltf | 1.0.2 | CMake fetches and builds the static glTF parser with its pinned simdjson and simdutf dependencies when 3D is enabled |
+| LZ4 | 1.10.0 | Enable `SIMPLEGL_BUILD_COMPRESSION` to link `simplegl::compression` for bounded LZ4 blocks. Disabled by default. |
 | Jolt Physics | 5.7.0 | CMake fetches and builds the static CPU library when `SIMPLEGL_BUILD_PHYSICS` is enabled |
 
 Sources stay under `build/release/_deps`. Subsequent configure/build steps reuse

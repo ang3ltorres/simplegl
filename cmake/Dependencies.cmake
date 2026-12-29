@@ -1,5 +1,15 @@
 include(FetchContent)
 
+if(SIMPLEGL_BUILD_COMPRESSION)
+    FetchContent_Declare(simplegl_lz4
+        URL https://codeload.github.com/lz4/lz4/tar.gz/refs/tags/v1.10.0
+        URL_HASH SHA256=537512904744b35e232912055ccf8ec66d768639ff3abe5788d90d792ec5f48b
+        TLS_VERIFY TRUE
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+        SOURCE_SUBDIR simplegl-source-only)
+    FetchContent_MakeAvailable(simplegl_lz4)
+endif()
+
 if(SIMPLEGL_BUILD_NETWORK)
     FetchContent_Declare(simplegl_enet
         URL https://codeload.github.com/lsalzman/enet/tar.gz/refs/tags/v1.3.18
