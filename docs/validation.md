@@ -1,5 +1,45 @@
 # Validation record
 
+## 2026-12-29 · Android, collision queries and rendering
+
+Compared the library at `4613978` with `3d5bcd2` on the same machine.
+Both NDK release builds (arm64-v8a and x86_64) and the WebAssembly
+build completed. The Linux suite passed eight tests. The WebAssembly
+suite passed the four tests that run under Node.
+
+- `simplegl.physics` checks an actor moving from slot 128 to 127 after
+  removal, distant and vertically separated neighbors, a resized capsule,
+  padded sweeps and waking an idle character. The idle cases exercise
+  an arriving collider excluded from ray casts, a remote character and
+  the first jump and movement input after settling.
+- A separate local comparison used 32 characters for 3,900 ticks on each
+  of four height fields. It included a moving platform, a moving rail,
+  capsule changes and restores. All 499,200 recorded character states
+  matched with and without settled contact reuse. A separate 100,000
+  randomized bounds queries returned the same ordered slots as a linear
+  scan, including removals, bucket aliases and sweeps spanning all buckets.
+- `simplegl.mesh3d` checks independent dissolve coverage within one batch,
+  animated poses, renderer switches and the scope of texture sharing.
+  Ten matched scenes on each of Linux and Android were pixel-identical
+  after packing affine matrices and caching uniforms. For a fixed fleet
+  view on Linux, program binds fell from 87 to 26, scalar and small-vector
+  uniform calls from 792 to 355 and pose vectors from 23,469 to 19,563.
+- The game used the same signed APK in an Android 17 x86_64 emulator
+  and an Android 16 emulator running the ARM64 library through translation.
+  Both used host graphics. The measurements cover CPU work and submission
+  counts. Physical mobile GPU timing, power use and throttling remain open.
+
+To repeat the committed checks with all components enabled, use the
+[build guide](../README.md) and the optional fixture files, then run
+
+```sh
+cmake --build build --parallel
+SDL_AUDIO_DRIVER=dummy xvfb-run -a ctest --test-dir build --output-on-failure
+cmake --build build --target android
+cmake --build build --target wasm
+ctest --test-dir build/wasm --output-on-failure
+```
+
 ## 2026-12-28 · Linux and WebAssembly
 
 The GCC build passed the eight native tests under Xvfb with compression enabled.
