@@ -577,11 +577,13 @@ to play a motion once. The latter holds the first pose before time zero and the
 last pose from `clip.duration` onward. Both use the same precomputed frames.
 
 Use `draw_lit_instances` for many opaque copies of one mesh. Pass a span of
-`LitInstance` transforms, tints and UV offsets. For animated meshes append
+`LitInstance` transforms, tints, UV offsets and optional `dissolve` values.
+Each copy can use a different screen-door coverage from 0 (solid) to 1
+(hidden) without increasing its uniform footprint. For animated meshes append
 one equally sized joint palette per copy, in the same order. The renderer
 culls whole copies, packs visible poses into a bounded stream and submits
 one instanced draw per material run. The first draw compiles the relevant
-GLES variant. Keep order-sensitive coplanar surfaces, fades and transparent
+GLES variant. Keep order-sensitive coplanar surfaces and blended transparent
 effects in their own passes. The renderer sizes lit batches using the
 context's vertex uniform limit. It reserves space for lighting and shares
 up to 32 KiB of scratch memory across skinned and rigid batches.

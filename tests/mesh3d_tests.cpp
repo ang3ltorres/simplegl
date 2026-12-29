@@ -319,6 +319,27 @@ void lit_instances() {
     renderer.end();
 
     renderer.begin();
+    copies[0].dissolve = .5f;
+    copies[2].dissolve = 1.f;
+    scene.draw_lit_instances(rigid,copies,{},eye,light,true);
+    renderer.read_pixels(image);
+    expect(renderer.stats().draw_calls==1, "different coverage in one draw");
+    const auto coverage = image;
+    renderer.end();
+
+    renderer.begin();
+    for (const auto& item : copies)
+        scene.draw_lit(rigid,item.model,{},eye,light,item.tint,true,{},{},item.dissolve);
+    renderer.read_pixels(image);
+    expect(coverage == image, "instanced dissolve matches single draws including fully hidden copies");
+    renderer.end();
+
+    renderer.begin();
+    copies[0].dissolve = -1;
+    expect_throw<std::invalid_argument>([&] {
+        scene.draw_lit_instances(rigid,copies,{},eye,light,true);
+    }, "negative instance dissolve");
+    copies[0].dissolve = copies[2].dissolve = 0;
     copies[2].model = copies[2].model * scaling({-1,1,1});
     scene.draw_lit_instances(rigid,copies,{},eye,light,true);
     renderer.read_pixels(image);

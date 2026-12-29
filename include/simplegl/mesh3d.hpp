@@ -132,6 +132,7 @@ struct LitInstance {
     Mat4 model;
     Color tint{};
     Vec2 texture_offset{};
+    float dissolve{}; // Same ordered coverage as draw_lit, independent per copy.
 };
 
 class Mesh3D final {

@@ -63,6 +63,7 @@ uniform mat4 bones[48];
 uniform vec4 poses[POSE_VECTORS];
 uniform int stride;
 flat out highp vec4 tint;
+flat out mediump float dissolve;
 mat4 matrix_at(int index) {
     return mat4(poses[index], poses[index+1], poses[index+2], poses[index+3]);
 }
@@ -90,6 +91,7 @@ void main() {
     mat3 normal_transform = mat3(poses[base+8].xyz, poses[base+9].xyz, poses[base+10].xyz);
     tint = poses[base+11];
     vec2 texture_offset = poses[base+12].xy;
+    dissolve = poses[base+12].z;
 #endif
     uv = texcoord + texture_offset;
     opacity = tint.w == 1.0 ? 1.0 : color.a;
@@ -149,15 +151,18 @@ uniform sampler2D base_image;
 uniform bool textured;
 uniform vec2 material_alpha; // Cutoff and whether this range uses straight alpha.
 #ifndef UNLIT
+#ifdef INSTANCED
+flat in mediump float dissolve;
+#else
 uniform float dissolve;
+#endif
 uniform highp vec2 fog_range;
 uniform vec3 fog_color;
 #endif
 out vec4 output_color;
 void main() {
-#if !defined(INSTANCED) && !defined(UNLIT)
-    // Only individual lit draws can dissolve. Omit the coverage lookup
-    // from the many overlapping fragments of a particle burst.
+#ifndef UNLIT
+    // Keep the coverage lookup out of unlit particle bursts.
     if (dissolve > 0.0) {
         // Ordered coverage preserves depth writes without a sorted transparent pass.
         // Interleave the two low bits to produce a 4x4 Bayer pattern.
@@ -947,7 +952,7 @@ void Renderer3D::draw_lit_instances(const Mesh3D& mesh, std::span<const LitInsta
     if (instances.size() == 1) {
         const auto& instance = instances.front();
         draw_lit(mesh, instance.model, view_projection, eye, light, instance.tint, cull_back_faces,
-                 fog, palettes, 0, instance.texture_offset);
+                 fog, palettes, instance.dissolve, instance.texture_offset);
         return;
     }
     const auto* data = mesh.state_.get();
@@ -990,7 +995,8 @@ void Renderer3D::draw_lit_instances(const Mesh3D& mesh, std::span<const LitInsta
         count = 0;
     };
     for (std::size_t i = 0; i < instances.size(); ++i) {
-        const auto& [model, tint, uv] = instances[i];
+        const auto& [model, tint, uv, dissolve] = instances[i];
+        if (!(dissolve >= 0 && dissolve <= 1)) throw std::invalid_argument("invalid instance dissolve");
         const auto normal = checked_normal(model, uv);
         const auto mvp = view_projection * model;
         const Frustum frustum(mvp);
@@ -1011,7 +1017,7 @@ void Renderer3D::draw_lit_instances(const Mesh3D& mesh, std::span<const LitInsta
         *out++ = static_cast<float>(data->tint_mask);
         *out++ = uv.x;
         *out++ = uv.y;
-        *out++ = 0;
+        *out++ = dissolve;
         *out++ = 0;
         for (const auto& joint : palette) out = std::copy_n(joint.values.data(), 16, out);
     }
